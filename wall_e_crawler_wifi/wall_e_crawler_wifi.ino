@@ -14,14 +14,20 @@ const int PWMA = 1, AIN2 = 2, AIN1 = 3, STBY = 4, BIN1 = 5, BIN2 = 6, PWMB = 7;
 
 WebServer server(80);
 
-// left/right: -255..255
+// left = motor A, right = motor B. Speed -255..255 (positive = forward).
+// If one track runs the wrong way, see the FIX note below.
 void drive(int left, int right) {
   digitalWrite(STBY, (left || right) ? HIGH : LOW);
 
+  // Motor A direction: forward = AIN1 HIGH / AIN2 LOW, reverse = the opposite
   digitalWrite(AIN1, left >= 0);
   digitalWrite(AIN2, left < 0);
   ledcWrite(PWMA, abs(left));
 
+  // Motor B direction: same logic.
+  // FIX: if motor B spins backwards when A spins forwards, swap these two
+  // lines' conditions (BIN1 uses 'right < 0', BIN2 uses 'right >= 0'),
+  // or just swap motor B's two wires on BO1/BO2.
   digitalWrite(BIN1, right >= 0);
   digitalWrite(BIN2, right < 0);
   ledcWrite(PWMB, abs(right));
@@ -69,11 +75,12 @@ void setup() {
   server.on("/go", []() {
     String d = server.arg("d");
     int s = server.arg("s").toInt();
-    if      (d == "F") drive(s, s);
-    else if (d == "B") drive(-s, -s);
-    else if (d == "L") drive(-s, s);
-    else if (d == "R") drive(s, -s);
-    else               drive(0, 0);
+    // drive(left track, right track)
+    if      (d == "F") drive(s, s);    // forward : both tracks forward
+    else if (d == "B") drive(-s, -s);  // backward: both tracks reverse
+    else if (d == "L") drive(-s, s);   // turn left : left reverse, right forward
+    else if (d == "R") drive(s, -s);   // turn right: left forward, right reverse
+    else               drive(0, 0);    // anything else = stop
     server.send(200, "text/plain", "ok");
   });
   server.begin();
