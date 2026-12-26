@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""WALL-E driver: manual and autonomous driving with a live map at http://<pi-ip>:8080.
+
+Lidar scan + SLAM map in (ROS 2), "D <left> <right>" motor commands out (USB to the ESP32).
+Robot and the web server hold no ROS code, so test_wall_e.py can run them in a simulated room.
+"""
+import base64
+import hmac
+import json
+import math
+import os
+import secrets
+import termios
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG = os.path.join(HERE, "config.json")
+DEFAULTS = {
+    "front_deg": None,    # lidar angle that points out of the robot's front; set from the web page
+    "half_width": 0.20,   # m, half the robot's width plus a margin
+    "stop_dist": 0.50,    # m from the lidar: closer than this ahead means turn on the spot
+    "slow_dist": 1.00,    # m: closer than this ahead means slow down and steer away
+    "resume_dist": 0.80,  # m of free space ahead needed to stop turning
+}
+MANUAL_TIMEOUT = 0.5  # s without a held button
+SCAN_TIMEOUT = 0.5    # s without a lidar scan
+PAGE_TIMEOUT = 3.0    # s without the page that started autonomous mode
+LINK_TIMEOUT = 1.0    # s without an answer from the ESP32
+STUCK_TIME = 15.0     # s of turning without finding a way out
+MAX_PWM = 100         # the ESP32 sketch caps speed here too (MAX_SPEED), to protect the motor driver
+SLOW_PWM = 70         # near obstacles; leaves the outer track room to speed up when steering
+
+
+def load_config(path=CONFIG):
+    cfg = dict(DEFAULTS)
+    try:
+        with open(path) as f:
+            cfg.update(json.load(f))
+    except FileNotFoundError:
+        pass
+    if not cfg.get("pin"):
+        cfg["pin"] = f"{secrets.randbelow(10**8):08d}"
+        save_config(cfg, path)
+    return cfg
+
+
+def save_config(cfg, path=CONFIG):
+    tmp = path + ".tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, path)
+
+
+class Robot:
+    """Decides the track speeds. All times are time.monotonic() seconds."""
+
+    def __init__(self, cfg, save=lambda cfg: None):
+        self.cfg, self.save = cfg, save
+        self.lock = threading.RLock()
+        self.mode, self.note = "manual", "Ready"
+        self.speed = MAX_PWM
+        self.manual, self.manual_at = (0, 0), -1e9
+        self.scan, self.scan_at = [], -1e9  # [(lidar angle in rad, range or inf)]
+        self.link_at = self.page_at = -1e9
+        self.owner = None                   # id of the page that started autonomous mode
+        self.turn, self.turn_at = 0, 0.0    # 1 = left, -1 = right, 0 = not turning
+        self.out, self.ahead = (0, 0), 0.0
+        self.pose, self.map, self.map_id = (0.0, 0.0, 0.0), None, 0
+
+    # inputs
+    def on_scan(self, beams, now):
+        with self.lock:
+            self.scan, self.scan_at = beams, now
+
+    def on_link(self, line, now):
+        with self.lock:
+            self.link_at = now
+            if line == "W" and self.mode == "auto":
+                self.stop("Stopped: someone is driving from the ESP32 Wi-Fi page")
+            elif line == "W":
+                self.note = "Ignored: the ESP32 Wi-Fi page has control"
+
+    def drive(self, left, right, now):
+        with self.lock:
+            if self.mode == "manual":
+                self.manual, self.manual_at = (left, right), now
+
+    def stop(self, note="Stopped"):
+        with self.lock:
+            self.mode, self.note, self.owner, self.turn = "manual", note, None, 0
+            self.manual = (0, 0)
+
+    def start_auto(self, owner, now):
+        """Returns why autonomous mode can't start, or None when it did."""
+        with self.lock:
+            problem = self.problem(now)
+            if self.cfg["front_deg"] is None:
+                problem = "Set the robot's front first"
+            if problem:
+                return problem
+            self.mode, self.note, self.owner = "auto", "Exploring", owner
+            self.page_at, self.turn, self.manual = now, 0, (0, 0)
+
+    def set_front(self, deg):
+        with self.lock:
+            self.stop("Front direction saved")
+            self.cfg["front_deg"] = round((deg + 180) % 360 - 180, 1)
+            self.save(self.cfg)
+
+    def problem(self, now):
+        if now - self.link_at > LINK_TIMEOUT:
+            return "ESP32 is not answering on USB"
+        if now - self.scan_at > SCAN_TIMEOUT:
+            return "No lidar data"
+
+    # output
+    def tick(self, now):
+        with self.lock:
+            self.out = self._auto(now) if self.mode == "auto" else (0, 0)
+            if self.mode == "manual" and now - self.manual_at <= MANUAL_TIMEOUT:
+                self.out = self.manual
+            return self.out
+
+    def look(self):
+        """(free metres ahead, left openness, right openness) from the last scan."""
+        front, half = math.radians(self.cfg["front_deg"] or 0), self.cfg["half_width"]
+        ahead, seen, total, left, right = 12.0, 0, 0, [], []
+        for angle, r in self.scan:
+            a = math.remainder(angle - front, math.tau)
+            ok = math.isfinite(r) and r > 0
+            if abs(a) < math.radians(25):
+                total += 1
+                seen += ok
+            if not ok:
+                continue
+            x, y = r * math.cos(a), r * math.sin(a)
+            if x > 0 and abs(y) <= half:
+                ahead = min(ahead, x)
+            if math.radians(20) < abs(a) < math.radians(90):
+                (left if a > 0 else right).append(min(r, 4.0))
+        # Glass, black surfaces and objects under 0.15 m return nothing: no echo is not free space.
+        if seen < 0.3 * max(total, 1) or total == 0:
+            ahead = 0.0
+        return ahead, sum(left) / max(len(left), 1), sum(right) / max(len(right), 1)
+
+    def _auto(self, now):
+        problem = self.problem(now)
+        if now - self.page_at > PAGE_TIMEOUT:
+            problem = "the web page that started it lost its connection"
+        if problem:
+            self.stop("Stopped: " + problem)
+            return 0, 0
+
+        self.ahead, left, right = self.look()
+        speed = self.speed
+        if not self.turn and self.ahead < self.cfg["stop_dist"]:
+            self.turn, self.turn_at = (1 if left >= right else -1), now
+        if self.turn:
+            if self.ahead >= self.cfg["resume_dist"]:
+                self.turn = 0
+            elif now - self.turn_at > STUCK_TIME:
+                self.stop("Stopped: could not find a way out")
+                return 0, 0
+            else:
+                self.note = "Obstacle: turning " + ("left" if self.turn > 0 else "right")
+                # Short bursts with pauses, so SLAM can follow the rotation without odometry.
+                if (now - self.turn_at) % 0.5 < 0.3:
+                    return -speed * self.turn, speed * self.turn
+                return 0, 0
+        if self.ahead >= self.cfg["slow_dist"]:
+            self.note = "Exploring"
+            return speed, speed
+        self.note = "Obstacle ahead: slowing and steering"
+        steer = max(-0.4, min(0.4, (left - right) / max(left + right, 0.1)))
+        return round(SLOW_PWM * (1 - steer)), round(SLOW_PWM * (1 + steer))
+
+    def snapshot(self, now):
+        with self.lock:
+            self.ahead = self.look()[0]
+            pts = [[round(a, 3), round(r, 2)] for a, r in self.scan if math.isfinite(r) and r > 0]
+            return {"mode": self.mode, "note": self.note, "problem": self.problem(now), "out": self.out,
+                    "ahead": round(self.ahead, 2), "front": self.cfg["front_deg"], "speed": self.speed,
+                    "half": self.cfg["half_width"], "stop": self.cfg["stop_dist"],
+                    "pts": pts, "pose": self.pose, "map_id": self.map_id}
+
+
+def make_server(robot, port=8080, host="0.0.0.0", page="page.html"):
+    with open(os.path.join(HERE, page), "rb") as f:
+        page = f.read()
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def log_message(self, *a):
+            pass
+
+        def reply(self, code, body, kind="application/json"):
+            body = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def allowed(self):
+            if hmac.compare_digest(self.headers.get("X-Pin", "").encode(), robot.cfg["pin"].encode()):
+                return True
+            time.sleep(1)
+            self.reply(403, {"error": "Wrong PIN"})
+            return False
+
+        def do_GET(self):
+            if self.path == "/":
+                return self.reply(200, page, "text/html; charset=utf-8")
+            if not self.allowed():
+                return
+            if self.path == "/state":
+                return self.reply(200, robot.snapshot(time.monotonic()))
+            if self.path == "/map":
+                return self.reply(200, robot.map)
+            self.reply(404, {"error": "not found"})
+
+        def do_POST(self):
+            now = time.monotonic()
+            if self.path == "/stop":  # anyone may stop the robot
+                robot.stop()
+                return self.reply(200, {})
+            if not self.allowed():
+                return
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size < 1000:
+                    raise ValueError("bad length")
+                q = json.loads(self.rfile.read(size))
+                if self.path == "/drive":
+                    left, right = int(q["l"]), int(q["r"])
+                    if max(abs(left), abs(right)) > 255:
+                        raise ValueError("speed out of range")
+                    robot.drive(left, right, now)
+                elif self.path == "/auto":
+                    problem = robot.start_auto(str(q["id"]), now)
+                    if problem:
+                        return self.reply(409, {"error": problem})
+                elif self.path == "/alive":
+                    with robot.lock:
+                        if robot.owner == str(q["id"]):
+                            robot.page_at = now
+                elif self.path == "/speed":
+                    robot.speed = max(80, min(MAX_PWM, int(q["v"])))
+                elif self.path == "/front":
+                    deg = float(q["deg"])
+                    if not math.isfinite(deg):
+                        raise ValueError("bad angle")
+                    robot.set_front(deg)
+                else:
+                    return self.reply(404, {"error": "not found"})
+            except (ValueError, KeyError, TypeError, OverflowError) as e:
+                return self.reply(400, {"error": str(e)})
+            self.reply(200, {})
+
+    ThreadingHTTPServer.daemon_threads = True
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serial_loop(robot, port):
+    """Send the track speeds 10 times a second; reopen the port when the cable comes back."""
+    import serial
+    while True:
+        try:
+            link = serial.Serial(None, 115200, timeout=0, write_timeout=0.2)
+            link.dtr = link.rts = False  # these lines reset the ESP32 on some boards
+            link.port = port
+            link.open()
+            buf, last = b"", None
+            while True:
+                out = robot.tick(time.monotonic())
+                link.write(b"D %d %d\n" % out)
+                time.sleep(0.1)
+                buf = (buf + link.read(256))[-256:]
+                *lines, buf = buf.split(b"\n")
+                for line in lines:
+                    if line.startswith((b"ok", b"W")):
+                        robot.on_link(line.strip().decode(errors="replace"), time.monotonic())
+                    if (out, line) != last:  # log what was sent and how the ESP32 answered
+                        last = out, line
+                        print(f"motors {out[0]} {out[1]}: ESP32 says {line.strip()!r}", flush=True)
+        except (OSError, termios.error) as e:  # serial.SerialException is an OSError
+            print(f"ESP32 link on {port}: {e}; retrying", flush=True)
+            robot.stop("Stopped: ESP32 USB link lost")
+            time.sleep(1)
+
+
+def main():
+    import rclpy
+    from nav_msgs.msg import OccupancyGrid
+    from rclpy.node import Node
+    from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+    from sensor_msgs.msg import LaserScan
+    from tf2_ros import Buffer, TransformException, TransformListener
+
+    rclpy.init()
+    node = Node("wall_e")
+    robot = Robot(load_config(), save_config)
+    slam_scan = node.create_publisher(LaserScan, "scan_slam", qos_profile_sensor_data)
+    moved_at, scans = [time.monotonic()], [0]
+
+    def on_scan(m):
+        now = time.monotonic()
+        robot.on_scan([(m.angle_min + i * m.angle_increment,
+                        r if m.range_min < r < m.range_max else math.inf)
+                       for i, r in enumerate(m.ranges)], now)
+        # SLAM adds every scan to its graph, so feed it only while moving (and to start the map).
+        scans[0] += 1
+        if any(robot.out):
+            moved_at[0] = now
+        if scans[0] < 50 or now - moved_at[0] < 2:
+            slam_scan.publish(m)
+
+    def on_map(m):
+        i = m.info
+        data = base64.b64encode(bytes(v & 255 for v in m.data)).decode()  # 255 = unknown
+        with robot.lock:
+            robot.map = {"w": i.width, "h": i.height, "res": i.resolution,
+                         "ox": i.origin.position.x, "oy": i.origin.position.y, "d": data}
+            robot.map_id += 1
+
+    tf = Buffer()
+    TransformListener(tf, node)
+
+    def on_pose():
+        try:
+            t = tf.lookup_transform("map", "laser", rclpy.time.Time()).transform
+        except TransformException:
+            return
+        q = t.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        robot.pose = (t.translation.x, t.translation.y, yaw)
+
+    node.create_subscription(LaserScan, "scan_filtered", on_scan, qos_profile_sensor_data)
+    node.create_subscription(OccupancyGrid, "map", on_map,
+                             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    node.create_timer(0.1, on_pose)
+    port = os.environ.get("WALLE_ESP_PORT", "/dev/ttyACM0")
+    threading.Thread(target=serial_loop, args=(robot, port), daemon=True).start()
+    threading.Thread(target=make_server(robot).serve_forever, daemon=True).start()
+    print(f"Web page on port 8080, PIN {robot.cfg['pin']}", flush=True)
+    rclpy.spin(node)
+
+
+if __name__ == "__main__":
+    main()

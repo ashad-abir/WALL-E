@@ -1,0 +1,11 @@
+autonomy/config.json
+__pycache__/
+secrets.h
+*.log
+build/
+# maps and screenshots of real rooms, not code
+*.jpg
+slam_test/map.*
+# local tool data
+.claude-flow/
+.swarm/

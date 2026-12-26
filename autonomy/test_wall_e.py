@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Tests for wall_e.py in a simulated room; no ROS or robot needed.
+
+python3 test_wall_e.py          run the tests
+python3 test_wall_e.py --serve  open the web page on http://localhost:8099 with a simulated robot (PIN 1234)
+"""
+import base64
+import json
+import math
+import sys
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+import wall_e
+
+FRONT = 30  # degrees; the simulated lidar is mounted rotated, to prove front_deg is honoured
+# Walls and boxes as line segments, metres
+BOX = lambda x, y, w, h: [((x, y), (x + w, y)), ((x + w, y), (x + w, y + h)), ((x + w, y + h), (x, y + h)), ((x, y + h), (x, y))]
+ROOM = BOX(0, 0, 6, 5) + BOX(2.5, 1.8, 0.6, 0.6) + BOX(4.2, 3.4, 0.8, 0.5)
+
+
+class Sim:
+    def __init__(self, walls=ROOM, pose=(1.0, 1.0, 0.3)):
+        self.walls, (self.x, self.y, self.yaw) = walls, pose
+        self.seen = {}
+        self.tracks = [[0, 0, 0.0], [0, 0, 0.0]]  # speed, last direction, seconds stopped
+
+    def ray(self, angle):
+        dx, dy, best = math.cos(angle), math.sin(angle), math.inf
+        for (ax, ay), (bx, by) in self.walls:
+            ex, ey = bx - ax, by - ay
+            det = ex * dy - ey * dx
+            if abs(det) < 1e-9:
+                continue
+            t = (ex * (ay - self.y) - ey * (ax - self.x)) / det
+            u = (dx * (ay - self.y) - dy * (ax - self.x)) / det
+            if t > 0 and 0 <= u <= 1:
+                best = min(best, t)
+        return best
+
+    def scan(self, step=1):
+        beams = []
+        for deg in range(-180, 180, step):
+            hidden = (deg - 150) % 360 <= 125  # the real mask: 150 deg round the back to -85 deg
+            r = math.inf if hidden else self.ray(self.yaw + math.radians(deg - FRONT))
+            beams.append((math.radians(deg), r if 0.15 < r < 12 else math.inf))
+            if r < 12:
+                a = self.yaw + math.radians(deg - FRONT)
+                self.seen[(int((self.x + r * math.cos(a)) * 20), int((self.y + r * math.sin(a)) * 20))] = 100
+        return beams
+
+    def motor(self, track, target, dt):
+        """The ESP32 sketch: cap 100, 0 to 100 in 0.25 s, 0.3 s rest before reversing, instant stop."""
+        speed, last, rest = track
+        target = max(-100, min(100, target))
+        way = (target > 0) - (target < 0)
+        if way == 0 or speed * way < 0:
+            track[:] = 0, (speed > 0) - (speed < 0) or last, 0.0 if speed else rest + dt
+        elif speed == 0 and way == -last and rest < 0.3:
+            track[2] += dt
+        else:
+            track[0] = way * min(abs(speed) + 400 * dt, abs(target))
+        return (speed + track[0]) / 2 if track[0] else 0
+
+    def move(self, left, right, dt, grip=1.0):
+        left, right = (self.motor(t, v, dt) for t, v in zip(self.tracks, (left, right)))
+        v, w = (left + right) / 2 / 255 * 0.5, (right - left) / 255 * 0.5 / 0.2 * grip
+        self.yaw += w * dt
+        self.x += v * math.cos(self.yaw) * dt
+        self.y += v * math.sin(self.yaw) * dt
+
+    def clearance(self):
+        return min(self.ray(math.radians(d)) for d in range(0, 360, 5))
+
+
+def ready(front=FRONT):
+    robot = wall_e.Robot({**wall_e.DEFAULTS, "front_deg": front, "pin": "1234"})
+    robot.on_link("ok", 0)
+    robot.on_scan(Sim().scan(), 0)
+    return robot
+
+
+class Driving(unittest.TestCase):
+    def test_explores_without_hitting_anything(self):
+        for yaw in (0.0, 0.9, 2.2, 3.5, 5.0):
+            sim, robot = Sim(pose=(1.0, 1.0, yaw)), ready()
+            self.assertIsNone(robot.start_auto("me", 0))
+            closest, cells = 9, set()
+            for i in range(1, 3000):  # 5 minutes
+                now = i * 0.1
+                robot.on_link("ok", now)
+                robot.page_at = now
+                robot.on_scan(sim.scan(3), now)
+                sim.move(*robot.tick(now), 0.1)
+                closest = min(closest, sim.clearance())
+                cells.add((int(sim.x), int(sim.y)))
+            self.assertEqual(robot.mode, "auto", robot.note)
+            self.assertGreater(closest, 0.18, f"start yaw {yaw}")
+            self.assertGreater(len(cells), 8, f"start yaw {yaw} stayed in one corner")
+
+    def test_turns_out_of_a_wall_with_slipping_tracks(self):
+        sim, robot = Sim(pose=(5.45, 2.0, 0.0)), ready()  # 0.55 m from the wall, facing it
+        robot.start_auto("me", 0)
+        for i in range(1, 150):
+            now = i * 0.1
+            robot.on_link("ok", now)
+            robot.page_at = now
+            robot.on_scan(sim.scan(3), now)
+            out = robot.tick(now)
+            self.assertLessEqual(max(map(abs, out)), wall_e.MAX_PWM)
+            sim.move(*out, 0.1, grip=0.4)  # skidding tracks turn much less than their speed suggests
+        self.assertEqual(robot.mode, "auto", robot.note)
+        self.assertGreater(sim.clearance(), 0.18)
+        self.assertGreater(math.cos(sim.yaw - math.pi), -0.7, "still facing the wall")
+
+    def test_no_echo_ahead_is_not_free_space(self):
+        robot = ready()
+        robot.on_scan([(a, math.inf) for a, _ in robot.scan], 0)
+        self.assertEqual(robot.look()[0], 0.0)
+        robot.on_scan([], 0)
+        self.assertEqual(robot.look()[0], 0.0)
+
+    def test_boxed_in_gives_up(self):
+        robot = ready()
+        robot.start_auto("me", 0)
+        for i in range(1, 200):
+            now = i * 0.1
+            robot.on_link("ok", now)
+            robot.page_at = now
+            robot.on_scan([(math.radians(d), 0.3) for d in range(-180, 180)], now)
+            out = robot.tick(now)
+        self.assertEqual((robot.mode, out), ("manual", (0, 0)))
+        self.assertIn("way out", robot.note)
+
+    def test_auto_stops_when_something_is_lost(self):
+        for lost in ("scan_at", "link_at", "page_at"):
+            robot = ready()
+            robot.start_auto("me", 0)
+            self.assertNotEqual(robot.tick(0.1), (0, 0))
+            for name in ("scan_at", "link_at", "page_at"):
+                setattr(robot, name, 0 if name == lost else 5)
+            self.assertEqual((robot.tick(5), robot.mode), ((0, 0), "manual"), lost)
+
+    def test_auto_needs_front_lidar_and_esp32(self):
+        self.assertIn("front", ready(None).start_auto("me", 0))
+        self.assertIn("ESP32", ready().start_auto("me", 5))
+        robot = ready()
+        robot.link_at = 5
+        self.assertIn("lidar", robot.start_auto("me", 5))
+        self.assertEqual(robot.mode, "manual")
+
+    def test_manual_hold_to_drive_and_mode_switch(self):
+        robot = ready()
+        robot.drive(100, 100, 0)
+        self.assertEqual(robot.tick(0.3), (100, 100))
+        self.assertEqual(robot.tick(0.6), (0, 0))
+        robot.drive(100, 100, 1)
+        robot.stop()
+        self.assertEqual(robot.tick(1), (0, 0))
+        robot.start_auto("me", 0)
+        robot.drive(-200, -200, 0)
+        self.assertNotEqual(robot.tick(0), (-200, -200))
+        robot.stop()
+        self.assertEqual(robot.tick(0), (0, 0))
+
+    def test_wifi_page_takes_over(self):
+        robot = ready()
+        robot.start_auto("me", 0)
+        robot.on_link("W", 0)
+        self.assertEqual((robot.mode, robot.tick(0)), ("manual", (0, 0)))
+
+
+class Web(unittest.TestCase):
+    def setUp(self):
+        self.robot = ready()
+        now = time.monotonic()
+        self.robot.on_link("ok", now + 60)
+        self.robot.scan_at = now + 60
+        self.server = wall_e.make_server(self.robot, 0, "127.0.0.1")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def call(self, path, body=None, pin="1234"):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.server.server_port}{path}",
+                                     None if body is None else json.dumps(body).encode(), {"X-Pin": pin})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code
+
+    def test_pin_and_stop(self):
+        self.assertEqual(self.call("/auto", {"id": "a"}, "0000"), 403)
+        self.assertEqual(self.robot.mode, "manual")
+        self.assertEqual(self.call("/state", pin=""), 403)
+        self.assertEqual(self.call("/auto", {"id": "a"}), 200)
+        self.assertEqual(self.robot.mode, "auto")
+        self.assertEqual(self.call("/stop", {}, "0000"), 200)
+        self.assertEqual(self.robot.mode, "manual")
+
+    def test_bad_input(self):
+        for path, body in (("/drive", {"l": 999, "r": 0}), ("/drive", {"l": 1}), ("/drive", [1]),
+                           ("/front", {"deg": "nan"}), ("/speed", {"v": None})):
+            self.assertEqual(self.call(path, body), 400, (path, body))
+        self.assertEqual(self.call("/state"), 200)
+
+
+def serve():
+    sim, robot = Sim(), ready(None)
+    threading.Thread(target=wall_e.make_server(robot, 8099, "127.0.0.1").serve_forever, daemon=True).start()
+    print("http://localhost:8099  PIN 1234", flush=True)
+    n = 0
+    while True:
+        now = time.monotonic()
+        robot.on_link("ok", now)
+        robot.on_scan(sim.scan(), now)
+        sim.move(*robot.tick(now), 0.1)
+        robot.pose = (sim.x, sim.y, sim.yaw - math.radians(FRONT))
+        if n % 20 == 0:
+            w, h = 140, 120
+            grid = bytearray(b"\xff" * (w * h))
+            for (cx, cy), v in list(sim.seen.items()):
+                if 0 <= cx + 10 < w and 0 <= cy + 10 < h:
+                    grid[(cy + 10) * w + cx + 10] = v
+            robot.map = {"w": w, "h": h, "res": 0.05, "ox": -0.5, "oy": -0.5, "d": base64.b64encode(grid).decode()}
+            robot.map_id += 1
+        n += 1
+        time.sleep(0.1)
+
+
+if __name__ == "__main__":
+    serve() if "--serve" in sys.argv else unittest.main()

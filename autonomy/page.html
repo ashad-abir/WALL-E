@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WALL-E</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;background:#16181b;color:#eee;font:16px system-ui,sans-serif;
+     user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#view{flex:1;min-width:0;min-height:0;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#panel{width:290px;padding:14px;background:#22262b;display:flex;flex-direction:column;gap:12px;overflow:auto}
+#note{min-height:44px;font-weight:600}#note.bad{color:#ff9d8a}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px;background:#3a4048;color:#eee;cursor:pointer}
+button:focus-visible{outline:3px solid #7cc4ff}
+button:disabled{opacity:.4;cursor:default}
+#mode{display:flex;gap:6px}#mode button{flex:1}#mode button[aria-pressed=true]{background:#e0a526;color:#1b1b1b}
+#stop{background:#d33;font-size:24px;padding:18px}
+#pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;touch-action:none}
+#pad button{font-size:26px;height:64px;touch-action:none}#pad button.on{background:#e0a526;color:#1b1b1b}
+#pin{font:inherit;width:100%;padding:8px;margin:6px 0}input[type=range]{width:100%}small{color:#a9b0b8}
+@media(max-width:700px){body{flex-direction:column}#panel{width:auto;max-height:62dvh}}
+</style></head><body>
+<div id="view"><canvas id="c"></canvas></div>
+<div id="panel">
+  <div id="note" role="status">Connecting...</div>
+  <form id="pinbox" hidden><label>PIN, shown when WALL-E starts on the Pi <input id="pin" inputmode="numeric" autocomplete="off"></label> <button>Connect</button></form>
+  <button id="stop">STOP</button>
+  <div id="mode"><button id="man" aria-pressed="true">Manual</button><button id="auto" aria-pressed="false">Autonomous</button></div>
+  <div id="pad">
+    <span></span><button data-l="1" data-r="1" aria-label="Forward">&#9650;</button><span></span>
+    <button data-l="-1" data-r="1" aria-label="Turn left">&#9664;</button><span></span><button data-l="1" data-r="-1" aria-label="Turn right">&#9654;</button>
+    <span></span><button data-l="-1" data-r="-1" aria-label="Backward">&#9660;</button><span></span>
+  </div>
+  <label>Speed <span id="v">100</span><input id="s" type="range" min="80" max="100" value="100"></label>
+  <button id="front">Set front</button>
+  <small id="info"></small>
+  <small>White: walls. Red: lidar now. Yellow: robot's front and stop zone. Rings: 1 m.
+    Speed is limited to 100 to protect the motor driver. The lidar can't see low objects, stairs or behind the robot.</small>
+</div>
+<script>
+const $=i=>document.getElementById(i),c=$('c'),x=c.getContext('2d'),me=Math.random().toString(36).slice(2),R=5;
+let pin=localStorage.pin||'',st=null,img=null,mi=null,mapId=0,picking=false,mine=false,held=null,timer=null,msg='',msgT=0;
+async function api(path,body){
+  const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Pin':pin},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(2500)});
+  $('pinbox').hidden=r.status!==403;
+  const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+function say(t){msg=t;msgT=Date.now()+4000}
+async function loadMap(id){
+  const m=await api('/map');if(!m)return;
+  const d=atob(m.d),im=x.createImageData(m.w,m.h);
+  for(let i=0;i<d.length;i++){const v=d.charCodeAt(i),j=((m.h-1-Math.floor(i/m.w))*m.w+i%m.w)*4,
+    p=v===255?[22,24,27]:v>50?[240,240,240]:[66,78,92];im.data.set([...p,255],j)}
+  img=await createImageBitmap(im);mi=m;mapId=id}
+function draw(){
+  const w=c.width=c.clientWidth*devicePixelRatio,h=c.height=c.clientHeight*devicePixelRatio;
+  x.fillStyle='#16181b';x.fillRect(0,0,w,h);if(!st)return;
+  const k=Math.min(w,h)/(2*R),[px,py,yaw]=st.pose;x.translate(w/2,h/2);
+  if(img){x.imageSmoothingEnabled=false;x.drawImage(img,(mi.ox-px)*k,-(mi.oy+mi.h*mi.res-py)*k,mi.w*mi.res*k,mi.h*mi.res*k)}
+  x.strokeStyle='#ffffff22';x.lineWidth=1;for(let r=1;r<=R;r++){x.beginPath();x.arc(0,0,r*k,0,7);x.stroke()}
+  x.fillStyle='#ff4a4a';const q=2*devicePixelRatio;
+  for(const [a,d] of st.pts)x.fillRect(Math.cos(a+yaw)*d*k-q,-Math.sin(a+yaw)*d*k-q,2*q,2*q);
+  if(st.front!==null){x.save();x.rotate(-(yaw+st.front*Math.PI/180));x.strokeStyle='#ffd75e';x.lineWidth=q;
+    x.strokeRect(0,-st.half*k,st.stop*k,2*st.half*k);
+    x.beginPath();x.moveTo(0,0);x.lineTo(.8*k,0);x.lineTo(.68*k,-.08*k);x.moveTo(.8*k,0);x.lineTo(.68*k,.08*k);x.stroke();x.restore()}
+  x.fillStyle='#4bb7ff';x.beginPath();x.arc(0,0,3*q,0,7);x.fill()}
+function show(){
+  const auto=st&&st.mode==='auto',bad=st&&st.problem;
+  $('note').textContent=picking?'Tap the map at a point straight ahead of the robot':Date.now()<msgT?msg:!st?'Not connected to WALL-E':auto?st.note:bad?bad:st.front===null?"Manual. Set the robot's front before using Autonomous":'Manual. '+st.note;
+  $('note').className=!st||bad||Date.now()<msgT?'bad':'';
+  $('man').setAttribute('aria-pressed',!auto);$('auto').setAttribute('aria-pressed',!!auto);
+  $('pad').querySelectorAll('button').forEach(b=>b.disabled=!st||auto);
+  $('front').textContent=picking?'Cancel':'Set front';
+  if(st)$('info').textContent=`Free ahead: ${st.ahead.toFixed(2)} m. Motors: ${st.out[0]} / ${st.out[1]}`}
+async function loop(){
+  try{st=await api('/state');if(st.mode!=='auto')mine=false;if(mine)await api('/alive',{id:me});
+    if(st.map_id!==mapId)await loadMap(st.map_id)}catch(e){st=null}
+  show();draw();setTimeout(loop,150)}
+function halt(){release();picking=false;mine=false;fetch('/stop',{method:'POST'}).catch(()=>say('STOP did not reach WALL-E'))}
+function push(b){const s=+$('s').value;api('/drive',{l:b?b.dataset.l*s:0,r:b?b.dataset.r*s:0}).catch(()=>{})}
+function release(){if(!held)return;clearInterval(timer);held.classList.remove('on');held=null;push(null)}
+$('pad').querySelectorAll('button').forEach(b=>{
+  b.onpointerdown=e=>{e.preventDefault();release();held=b;b.classList.add('on');push(b);timer=setInterval(()=>push(b),150)};
+  b.onpointerup=b.onpointerleave=b.onpointercancel=()=>{if(held===b)release()}});
+$('stop').onpointerdown=halt;$('stop').onclick=halt;$('man').onclick=halt;
+$('auto').onclick=async()=>{release();try{await api('/speed',{v:+$('s').value});await api('/auto',{id:me});mine=true}catch(e){say(e.message)}};
+$('s').oninput=e=>$('v').textContent=e.target.value;
+$('s').onchange=e=>api('/speed',{v:+e.target.value}).catch(()=>{});
+$('pinbox').onsubmit=e=>{e.preventDefault();pin=localStorage.pin=$('pin').value.trim()};
+$('front').onclick=()=>{picking=!picking;show()};
+c.onclick=async e=>{if(!picking||!st)return;picking=false;const b=c.getBoundingClientRect(),
+  a=Math.atan2(b.top+b.height/2-e.clientY,e.clientX-b.left-b.width/2)-st.pose[2];
+  try{await api('/front',{deg:a*180/Math.PI})}catch(er){say(er.message)}};
+document.addEventListener('visibilitychange',()=>{if(document.hidden){release();if(mine)halt()}});
+document.oncontextmenu=e=>e.preventDefault();
+loop();
+</script></body></html>

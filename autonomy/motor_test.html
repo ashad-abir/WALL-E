@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>WALL-E motor test</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:440px;padding:16px;background:#16181b;color:#eee;font:16px system-ui,sans-serif;
+     display:flex;flex-direction:column;gap:14px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+h1{font-size:22px;margin:0}h2{font-size:16px;margin:4px 0 -6px;color:#a9b0b8}
+.g{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:16px 8px;background:#3a4048;color:#eee;cursor:pointer}
+[data-l]{touch-action:none;min-height:64px}[data-l].on{background:#e0a526;color:#1b1b1b}
+#stop{background:#d33;font-size:24px}button:disabled{opacity:.4}button:focus-visible{outline:3px solid #7cc4ff}
+#pin{font:inherit;width:100%;padding:8px;margin:6px 0}input[type=range]{width:100%}
+#note{font-weight:600}#note.bad{color:#ff9d8a}
+</style></head><body>
+<h1>Motor test</h1>
+<div id="note" role="status">Connecting...</div>
+<form id="pinbox" hidden><label>PIN <input id="pin" inputmode="numeric" autocomplete="off"></label><button>Connect</button></form>
+<button id="stop">STOP</button>
+<label>Speed <span id="v">50</span><input id="s" type="range" min="30" max="100" value="50"></label>
+<small>Each press stops by itself after 1 second.</small>
+<h2>One track (hold)</h2>
+<div class="g"><button data-l="1" data-r="0">Left forward</button><button data-l="0" data-r="1">Right forward</button>
+<button data-l="-1" data-r="0">Left back</button><button data-l="0" data-r="-1">Right back</button></div>
+<h2>Both tracks (hold)</h2>
+<div class="g"><button data-l="1" data-r="1">Forward</button><button data-l="-1" data-r="-1">Backward</button>
+<button data-l="-1" data-r="1">Turn left</button><button data-l="1" data-r="-1">Turn right</button></div>
+<script>
+const $=i=>document.getElementById(i),B=document.querySelectorAll('[data-l]');
+let pin=localStorage.pin||'',held=null,timer=null,cut=null;
+async function api(path,body){
+  const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Pin':pin},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(2500)});
+  $('pinbox').hidden=r.status!==403;const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+function push(b){const s=+$('s').value;api('/drive',{l:b?b.dataset.l*s:0,r:b?b.dataset.r*s:0}).catch(()=>{})}
+function release(){if(!held)return;clearInterval(timer);held.classList.remove('on');held=null;push(null)}
+B.forEach(b=>{b.onpointerdown=e=>{e.preventDefault();release();held=b;b.classList.add('on');push(b);timer=setInterval(()=>push(b),150);clearTimeout(cut);cut=setTimeout(release,1000)};
+  b.onpointerup=b.onpointerleave=b.onpointercancel=()=>{if(held===b)release()}});
+$('stop').onpointerdown=$('stop').onclick=()=>{release();fetch('/stop',{method:'POST'}).catch(()=>{})};
+$('s').oninput=e=>$('v').textContent=e.target.value;
+$('pinbox').onsubmit=e=>{e.preventDefault();pin=localStorage.pin=$('pin').value.trim()};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
+document.oncontextmenu=e=>e.preventDefault();
+(async function loop(){
+  let t,ok=false;
+  try{const s=await api('/state');ok=!(s.problem||'').startsWith('ESP32');
+    t=ok?`ESP32 connected. Left ${s.out[0]}, right ${s.out[1]}`:s.problem}catch(e){t=e.message==='Wrong PIN'?'Enter the PIN':'Not connected to WALL-E'}
+  $('note').textContent=t;$('note').className=ok?'':'bad';B.forEach(b=>b.disabled=!ok);if(!ok)release();setTimeout(loop,200)})();
+</script></body></html>
