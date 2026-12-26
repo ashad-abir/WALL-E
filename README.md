@@ -4,11 +4,13 @@ A small tracked robot that builds a live map with a lidar and is driven from a w
 
 ## Status
 
-| Part | State |
+**WALL-E has been driven on the real robot from the web page, with the lidar and live map running.**
+
+| Part | Tested on the real robot |
 | --- | --- |
-| Lidar and live map | Working on the robot |
-| Manual driving from the web page | Checked on the robot with the tracks lifted: directions and stopping |
-| Autonomous driving (explore and avoid obstacles) | **Simulation only.** It has not driven the real robot yet |
+| Lidar and live map | Yes |
+| Manual driving from the web page | Yes |
+| Autonomous mode (explores and avoids obstacles by itself) | Not yet, only in the simulator |
 
 ## Hardware
 
