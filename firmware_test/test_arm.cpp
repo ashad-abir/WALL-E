@@ -36,6 +36,18 @@ int main() {
   run(100, "s 5 1500\n");    assert(at(5, 1500) && at(3, 2000));  // a second servo leaves the first alone
   run(30, "x\n");            assert(isOff(3) && isOff(5) && said("signals off"));
   run(30, "+\n");            assert(isOff(3));  // no jump after the signals went off
+  // The servo board loses power while the ESP32 keeps running.
+  run(30, "s 3 1500\n");     run(30, "s 5 1500\n"); assert(at(3, 1500) && at(5, 1500));
+  Wire.powerCycle();
+  run(30, "s 3 1600\n");     assert(Wire.regs[0] == 0x20 && Wire.regs[0xFE] == 121 && at(3, 1600) && isOff(5));
+  run(100, "s 3 2000\n");    Wire.powerCycle();
+  run(100);                  assert(said("restarted") && isOff(3) && pulse[3] == 0);  // also in mid-move
+  // A short I2C dropout must not drop the arm: hold, then carry on.
+  run(30, "s 3 1500\n");     run(100, "s 3 2000\n");
+  Wire.present = false;      run(100); run(30, "s 3 1900\n");
+  assert(said("does not answer") && pulse[3] > 1500 && !isOff(3));
+  Wire.present = true;       run(3000); assert(at(3, 2000));
+  run(30, "x\n");
   Wire.present = false;
   run(30, "s 3 1500\n");     assert(said("does not answer") && pulse[3] == 0);
   puts("OK");

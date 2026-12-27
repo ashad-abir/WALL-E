@@ -75,6 +75,17 @@ bool startBoard() {
   return ok;
 }
 
+// The board loses its settings when it loses power. Then set it up again, which turns every
+// signal off. False if it does not answer; it may only have missed one message, so nothing changes.
+bool boardReady() {
+  Wire.beginTransmission(ADDRESS);
+  Wire.write(0x00);
+  if (Wire.endTransmission() != 0 || Wire.requestFrom(ADDRESS, 1) != 1) return false;
+  if ((Wire.read() & 0x7F) == 0x20) return true;  // the top bit only says that outputs were paused
+  usb.printf("servo board restarted: all signals off\n");
+  return startBoard();
+}
+
 void scan() {
   int found = 0;
   for (int a = 8; a < 0x78; a++) {
@@ -92,15 +103,14 @@ void move(int ch, int us) {
     usb.printf("refused: channel 0-15, pulse %d-%d\n", MIN_US, MAX_US);
     return;
   }
-  if (pulse[ch] == 0) {
-    // The board may have been powered on after the ESP32, so set it up before the first move.
-    bool idle = true;
-    for (int p : pulse) idle = idle && p == 0;
-    if ((idle && !startBoard()) || !setPulse(ch, us)) {
-      usb.printf("servo board does not answer at 0x%02X\n", ADDRESS);
-      return;
-    }
-    pulse[ch] = us;
+  bool ok = boardReady();
+  if (ok && pulse[ch] == 0) {
+    ok = setPulse(ch, us);
+    if (ok) pulse[ch] = us;
+  }
+  if (!ok) {
+    usb.printf("servo board does not answer at 0x%02X\n", ADDRESS);
+    return;
   }
   target[ch] = us;
   last = ch;
@@ -152,6 +162,7 @@ void loop() {
     lastStep = millis();
     for (int ch = 0; ch < 16; ch++) {
       if (pulse[ch] == target[ch]) continue;
+      if (!boardReady() || pulse[ch] == target[ch]) break;  // no answer, or it restarted
       int next = pulse[ch] + constrain(target[ch] - pulse[ch], -STEP_US, STEP_US);
       if (setPulse(ch, next)) pulse[ch] = next;
     }
