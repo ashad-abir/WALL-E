@@ -45,6 +45,7 @@ An earlier motor driver failed with VM shorted to GND. Before connecting a batte
 | `slam_test/` | Lidar mask (hides the robot's own parts from the lidar) and SLAM settings, both used by the launch file. `slam_test.launch.py` and `live_view.py` are an older map-only viewer that needs no ESP32 |
 | `wall_e_crawler_usb/` | ESP32 sketch for driving from the Pi. This is the one to use for the map and autonomous mode |
 | `wall_e_crawler_wifi/` | ESP32 sketch with its own Wi-Fi control page, which works without the Pi. It has no speed cap or ramp |
+| `arm_test/` | ESP32 sketch that moves one arm servo at a time through a PCA9685 board, to find each joint's limits. Not yet tested on the real arm |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
 | `firmware_test/` | Test for the USB sketch that runs on a computer |
 | `flash_via_pi.sh` | Compiles a sketch on a laptop and uploads it to the ESP32 through the Pi |
@@ -77,6 +78,16 @@ PI=<pi-address> ./flash_via_pi.sh wall_e_crawler_usb
 ```
 
 For the Wi-Fi sketch, first copy `wall_e_crawler_wifi/secrets.example.h` to `secrets.h` in the same folder and set your own password there. Git ignores `secrets.h`.
+
+### Test the arm servos
+
+The wiring and commands are at the top of `arm_test/arm_test.ino`. This sketch replaces the driving sketch, so upload `wall_e_crawler_usb` again afterwards. With the map and driving page stopped, send commands from the Pi:
+
+```bash
+python3 -m serial.tools.miniterm --eol LF --echo /dev/ttyACM0 115200
+```
+
+Press Ctrl+] to leave. The servos keep holding their position, so send `x` first, with the arm supported.
 
 ## Start the map and driving page
 
@@ -115,5 +126,6 @@ None of these need the robot. Run them from this folder:
 (cd autonomy && python3 test_wall_e.py)            # driving logic in a simulated room
 (cd autonomy && python3 test_wall_e.py --serve)    # try the page with a simulated robot: http://localhost:8099, PIN 1234
 (cd firmware_test && g++ -std=c++17 -Istubs test.cpp -o /tmp/t && /tmp/t)
+(cd firmware_test && g++ -std=c++17 -Istubs test_arm.cpp -o /tmp/ta && /tmp/ta)
 (cd led_test && python3 test_led.py)               # needs python3-serial
 ```
