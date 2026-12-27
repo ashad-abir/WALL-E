@@ -51,6 +51,9 @@ int main() {
   Wire.powerCycle();         Wire.failOnce = 0xFE;
   run(30, "s 3 1500\n");     assert(said("does not answer") && isOff(3));
   run(30, "s 3 1500\n");     assert(Wire.regs[0xFE] == 121 && at(3, 1500));
+  // The ESP32 restarts while a servo is held, and its first message gets lost.
+  Wire.failOnce = 0;         setup(); assert(isOff(3));
+  run(30, "s 3 1500\n");     assert(at(3, 1500));
   run(30, "x\n");
   Wire.present = false;
   run(30, "s 3 1500\n");     assert(said("does not answer") && pulse[3] == 0);

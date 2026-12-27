@@ -68,10 +68,9 @@ bool allOff() {
 
 // Waking the board is the last step, so a board that is awake has been set up completely.
 bool startBoard() {
-  bool ok = writeReg(0x00, 0x30)            // sleep: the frequency can only be set while asleep
-            && writeReg(0xFE, PRESCALE)
-            && allOff()
-            && writeReg(0x00, 0x20);        // wake up, write several registers in one go
+  bool ok = writeReg(0x00, 0x30) && writeReg(0xFE, PRESCALE);  // set the frequency while asleep
+  ok = allOff() && ok;                  // also after a failure: servos may still be held
+  ok = ok && writeReg(0x00, 0x20);      // wake up, write several registers in one go
   delay(1);
   return ok;
 }
