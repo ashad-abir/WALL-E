@@ -10,7 +10,7 @@ A small tracked robot that builds a live map with a lidar and is driven from a w
 | --- | --- |
 | Lidar and live map | Yes |
 | Manual driving from the web page | Yes |
-| Autonomous mode (explores and avoids obstacles by itself) | Not yet, only in the simulator |
+| Autonomous mode (explores and avoids obstacles by itself) | Yes, first runs on 26 December 2026 |
 
 ## Hardware
 
@@ -42,7 +42,7 @@ An earlier motor driver failed with VM shorted to GND. Before connecting a batte
 | Path | Contents |
 | --- | --- |
 | `autonomy/` | Driving program, web page, ROS 2 launch file and simulator tests. `motor_test.py` is a motor-only page that needs no lidar or ROS |
-| `slam_test/` | Lidar mask (hides the robot's own parts from the lidar) and SLAM settings, both used by the launch file |
+| `slam_test/` | Lidar mask (hides the robot's own parts from the lidar) and SLAM settings, both used by the launch file. `slam_test.launch.py` and `live_view.py` are an older map-only viewer that needs no ESP32 |
 | `wall_e_crawler_usb/` | ESP32 sketch for driving from the Pi. This is the one to use for the map and autonomous mode |
 | `wall_e_crawler_wifi/` | ESP32 sketch with its own Wi-Fi control page, which works without the Pi. It has no speed cap or ramp |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
