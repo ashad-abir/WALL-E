@@ -23,6 +23,7 @@ struct FakeWire {
     reply.clear();
     if (!boards.count(a) || a == failRead) return 0;
     Board &b = boards[a];
+    if (b.wide && n != 2) abort();  // this pretend chip only does whole registers
     if (b.wide) reply = {b.regs[buf[0]] >> 8 & 255, b.regs[buf[0]] & 255};
     else for (int i = 0; i < n; i++) reply.push_back(b.regs[buf[0] + i] & 255);
     return n;
