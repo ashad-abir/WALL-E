@@ -193,7 +193,8 @@ class Turning(unittest.TestCase):
         up = (0.0, math.sin(self.TILT), math.cos(self.TILT))
         for i in range(round(seconds * 100)):
             self.ms, self.now = (self.ms + 10) & 0xFFFFFFFF, self.now + 0.01
-            gyro = [rate * u + o + self.rng.gauss(0, noise) for u, o in zip(up, self.OFFSET)]
+            noises = noise if isinstance(noise, tuple) else (noise,) * 3
+            gyro = [rate * u + o + self.rng.gauss(0, n) for u, o, n in zip(up, self.OFFSET, noises)]
             acc = [1.08 * u + self.rng.gauss(0, 0.01) for u in up]
             v = [round(a * 16384) for a in acc] + [round(g * 65.5) for g in gyro]
             line = b"I %d %d %d %d %d %d %d %d" % (self.ms, *v, (self.ms + sum(v)) & 255)
@@ -202,6 +203,22 @@ class Turning(unittest.TestCase):
 
     def degrees(self):
         return math.degrees(self.h.yaw)
+
+    def test_vibration_of_the_parked_robot(self):
+        self.feed(3, noise=(0.25, 1.62, 0.15))  # as measured on the real robot
+        self.assertEqual(self.h.status(self.now), 0)
+        self.feed(3, 90, driving=True)
+        self.assertAlmostEqual(self.degrees(), 270, delta=3)
+
+    def test_offset_measured_during_a_slow_turn_is_corrected(self):
+        self.feed(1.5, 6)
+        self.assertGreater(abs(self.h.offset[2] - self.OFFSET[2]), 4)
+        self.feed(12)
+        before = self.degrees()
+        self.feed(60)
+        self.assertAlmostEqual(self.degrees(), before, delta=1)
+        self.feed(2, 6)  # a short slow turn is still a turn
+        self.assertAlmostEqual(self.degrees(), before + 12, delta=1)
 
     def test_turns_are_measured_and_parking_does_not_drift(self):
         self.assertEqual(self.h.status(0), "no data")

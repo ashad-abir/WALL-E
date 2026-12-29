@@ -11,8 +11,8 @@ A small tracked robot that builds a live map with a lidar and is driven from a w
 | Lidar and live map | Yes |
 | Manual driving from the web page | Yes |
 | Autonomous mode (explores and avoids obstacles by itself) | Yes, first runs on 26 December 2026 |
-| Turning measured by the MPU6050 for the map | Not yet |
-| Live camera on the web page | Not yet |
+| Turning measured by the MPU6050 for the map | Works while parked and moved by hand, not yet while driving |
+| Live camera on the web page | Sends 15 pictures a second, not yet checked in a browser |
 
 ## Hardware
 
@@ -20,7 +20,7 @@ A small tracked robot that builds a live map with a lidar and is driven from a w
 - ESP32-C6 board, connected to the Pi by USB
 - RPLIDAR A1, connected to the Pi by USB
 - MPU6050 motion sensor, connected to the ESP32 (optional)
-- Raspberry Pi camera, connected to the Pi (optional)
+- Camera with an IMX219 sensor, connected to the Pi (optional)
 - TB6612FNG motor driver and two 12 V DC gear motors
 - 3S LiPo battery (11.1 V, 12.6 V when full)
 - Buck converter set to 10 V, 3 A, between the battery and the motor driver's VM pin
@@ -62,10 +62,11 @@ Wired like this, the INA226 measures the battery's voltage and the ESP32's curre
 | `slam_test/` | Lidar mask (hides the robot's own parts from the lidar) and SLAM settings, both used by the launch file. `slam_test.launch.py` and `live_view.py` are an older map-only viewer that needs no ESP32 |
 | `wall_e_crawler_usb/` | ESP32 sketch for driving from the Pi. This is the one to use for the map and autonomous mode |
 | `wall_e_crawler_wifi/` | ESP32 sketch with its own Wi-Fi control page, which works without the Pi. It has no speed cap or ramp |
-| `sensor_test/` | ESP32 sketch that checks the INA226, PCA9685 and MPU6050 boards and prints live readings. Not yet tested on the real boards |
+| `sensor_test/` | ESP32 sketch that checks the INA226, PCA9685 and MPU6050 boards and prints live readings. On the real boards, the PCA9685 and MPU6050 answered and the INA226 did not |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
 | `firmware_test/` | Tests for the USB and sensor sketches that run on a computer |
 | `camera_setup.sh` | Turns on the camera driver and builds the camera software on the Pi |
+| `start_wall_e.sh` | Starts the map, camera and driving page in the background on the Pi |
 | `flash_via_pi.sh` | Compiles a sketch on a laptop and uploads it to the ESP32 through the Pi |
 
 ## Setup
@@ -133,9 +134,11 @@ Press Ctrl+] to leave.
 3. Open `http://<pi-address>:8080` on a device on the same network. Enter the PIN that the program prints when it starts.
 4. The first time, press **Set front** and tap the map at a point straight ahead of the robot. Autonomous mode needs this.
 
-Keep the robot still for the first two seconds, while the MPU6050 measures its own offset. The page then shows how far the robot has turned. The MPU6050 tells the map only about turning, and corrects the lidar scans that are smeared by a fast turn. How far the robot has moved is still found by matching the lidar to the map. The map grows while the robot moves and is redrawn about once a second. The red lidar points are always live.
+Keep the robot still for the first few seconds, while the MPU6050 measures its own offset. The page then shows how far the robot has turned. The MPU6050 tells the map only about turning, and corrects the lidar scans that are smeared by a fast turn. How far the robot has moved is still found by matching the lidar to the map. The map grows while the robot moves and is redrawn about once a second. The red lidar points are always live.
 
 The camera picture is in the corner of the map. Tap it to enlarge it. The camera only sends pictures while a page shows them.
+
+To start everything in the background instead, so that it keeps running after you log out, copy `start_wall_e.sh` to the Pi's home folder and run `./start_wall_e.sh`. The PIN is in the log file it names. Stop it with `pkill -INT -f '[w]all_e.launch.py'`. A plain `kill` leaves parts of it running.
 
 Keep the terminal open while driving. To finish, press Ctrl+C, run `sudo poweroff`, and wait for the Pi to shut down before switching the robot off.
 

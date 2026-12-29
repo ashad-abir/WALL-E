@@ -64,15 +64,17 @@ class Heading:
     which way is up. So the board may be mounted at any angle.
     """
     STILL = 1.0        # s of standing still per measurement
-    MAX_NOISE = 1.0    # deg/s: more than this is moving
+    MAX_NOISE = 3.0    # deg/s: more than this is moving. The parked robot itself vibrates by 1.6
     MAX_OFFSET = 40.0  # deg/s: more than this is no offset
-    MAX_CHANGE = 2.0   # deg/s: a bigger jump of the offset is a slow turn, not drift
+    MAX_CHANGE = 2.0   # deg/s: a bigger jump of the offset is a slow turn, not drift...
+    AGREE = 10         # ...unless this many measurements in a row agree: then the old offset was wrong
 
     def __init__(self):
         self.yaw, self.rate = 0.0, 0.0  # rad since the start, left is positive; deg/s
         self.at = -1e9
         self.offset = self.up = None    # None until measured
         self.ms, self.still = None, []
+        self.seen = collections.deque(maxlen=self.AGREE)  # the last measurements in a row
         self.past = collections.deque(maxlen=200)  # (clock time, yaw) of the last seconds
 
     def note(self, clock):
@@ -122,6 +124,8 @@ class Heading:
             self.rate, self.still = 0.0, []
             return
         self.still = [] if driving else self.still + [(dt, acc, gyro)]
+        if driving:
+            self.seen.clear()
         if sum(s[0] for s in self.still) >= self.STILL:
             self.measure()
             self.still = []
@@ -140,8 +144,11 @@ class Heading:
         noise = max(math.sqrt(sum((s[2][i] - gyro[i]) ** 2 for s in self.still) / n) for i in range(3))
         g = math.hypot(*acc)
         if n < 20 or noise > self.MAX_NOISE or not 0.8 < g < 1.2 or max(map(abs, gyro)) > self.MAX_OFFSET:
+            self.seen.clear()
             return
-        if self.offset and max(abs(a - b) for a, b in zip(gyro, self.offset)) > self.MAX_CHANGE:
+        self.seen.append(gyro)
+        agree = len(self.seen) == self.AGREE and all(max(v) - min(v) < 0.5 for v in zip(*self.seen))
+        if self.offset and not agree and max(abs(a - b) for a, b in zip(gyro, self.offset)) > self.MAX_CHANGE:
             return
         self.offset, self.up = gyro, [a / g for a in acc]
 
