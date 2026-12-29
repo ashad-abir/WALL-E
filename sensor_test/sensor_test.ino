@@ -10,6 +10,7 @@
 
   Prints a report every second over USB, 115200 baud. Boards may be plugged in at any time
   while it runs. The track motors and all servo signals stay off.
+  While no board answers, it also tries SDA and SCL the other way round and a slower bus.
 
   This replaces the driving sketch: upload wall_e_crawler_usb again afterwards.
 */
@@ -29,7 +30,26 @@ HWCDC HWCDCSerial;
 #endif
 HWCDC &usb = HWCDCSerial;
 
-bool pulledUp = false;           // the boards were pulling SDA and SCL up at the start
+bool sdaUp = false, sclUp = false;  // the boards were pulling these pins up at the start
+int attempt = 0;                 // odd: SDA and SCL swapped, 2 and 3: slower
+int sdaPin = SDA_PIN, sclPin = SCL_PIN;  // the pins used in this attempt
+
+void startBus() {
+  bool swapped = attempt % 2;
+  sdaPin = swapped ? SCL_PIN : SDA_PIN;
+  sclPin = swapped ? SDA_PIN : SCL_PIN;
+  Wire.end();
+  // Nine clock pulses free a board that got stuck in the middle of a message.
+  pinMode(sdaPin, INPUT_PULLUP);
+  pinMode(sclPin, OUTPUT_OPEN_DRAIN);
+  for (int i = 0; i < 9; i++) {
+    digitalWrite(sclPin, LOW);
+    delayMicroseconds(50);
+    digitalWrite(sclPin, HIGH);
+    delayMicroseconds(50);
+  }
+  Wire.begin(sdaPin, sclPin, attempt < 2 ? 100000 : 10000);
+}
 
 bool answers(int address) {
   Wire.beginTransmission(address);
@@ -146,24 +166,29 @@ void scan() {
   usb.printf("%s\n", found ? "" : " nothing");
 }
 
-void report() {
-  usb.printf("\n--- WALL-E sensors, %lu s ---\n", millis() / 1000);
+// True if at least one board works.
+bool report() {
+  usb.printf("\n--- WALL-E sensors, %lu s, SDA on GPIO%d, SCL on GPIO%d%s ---\n", millis() / 1000, sdaPin, sclPin,
+             attempt < 2 ? "" : ", slow");
   // Not digitalRead: the pins belong to Wire now.
-  bool sda = gpio_get_level((gpio_num_t)SDA_PIN), scl = gpio_get_level((gpio_num_t)SCL_PIN);
+  bool sda = gpio_get_level((gpio_num_t)sdaPin), scl = gpio_get_level((gpio_num_t)sclPin);
   if (!sda || !scl) {
     usb.printf("BUS STUCK: SDA %s, SCL %s. Look for a short to GND, or a board without 3.3 V\n",
                sda ? "ok" : "low", scl ? "ok" : "low");
-    return;
+    return false;
   }
   bool ina = checkIna(), pca = checkPca(), mpu = checkMpu();
-  if (ina && pca && mpu) {
-    usb.printf("ALL 3 BOARDS OK\n");
-    return;
+  if (ina && pca && mpu) usb.printf("ALL 3 BOARDS OK\n");
+  else scan();
+  if (!ina && !pca && !mpu) {
+    usb.printf("At the start the boards pulled GPIO%d %s and GPIO%d %s\n", SDA_PIN, sdaUp ? "up" : "NOT UP",
+               SCL_PIN, sclUp ? "up" : "NOT UP");
+    if (!sdaUp || !sclUp) usb.printf("Not up: check that wire, and VCC and GND of the boards\n");
+    return false;
   }
-  scan();
-  if (!ina && !pca && !mpu)
-    usb.printf("%s\n", pulledUp ? "Is SDA on GPIO6 and SCL on GPIO7, not swapped?"
-                                : "At the start no board was pulling SDA and SCL up: check VCC, GND and both wires");
+  if (attempt % 2) usb.printf("SDA AND SCL ARE SWAPPED: move SDA to GPIO%d and SCL to GPIO%d\n", SDA_PIN, SCL_PIN);
+  if (attempt >= 2) usb.printf("ONLY WORKS SLOWLY: check for loose or long wires\n");
+  return true;
 }
 
 void setup() {
@@ -175,11 +200,16 @@ void setup() {
   pinMode(SDA_PIN, INPUT_PULLDOWN);
   pinMode(SCL_PIN, INPUT_PULLDOWN);
   delay(5);
-  pulledUp = digitalRead(SDA_PIN) == HIGH && digitalRead(SCL_PIN) == HIGH;
-  Wire.begin(SDA_PIN, SCL_PIN, 100000);
+  sdaUp = digitalRead(SDA_PIN) == HIGH;
+  sclUp = digitalRead(SCL_PIN) == HIGH;
+  attempt = 0;
+  startBus();
 }
 
 void loop() {
-  report();
+  if (!report()) {
+    attempt = (attempt + 1) % 4;
+    startBus();
+  }
   delay(1000);
 }

@@ -9,11 +9,14 @@ struct FakeWire {
   int addr = 0;
   int failRead = -1;  // this address accepts writes but answers no reads
   std::vector<int> buf, reply;
-  void begin(int, int, int) {}
+  int sda = 6, hz = 0, wiredSda = 6, maxHz = 100000;  // wiredSda: the pin the boards' SDA is really on
+  void begin(int pin, int, int speed) { sda = pin; hz = speed; }
+  void end() { hz = 0; }
+  bool reaches(int a) { return hz > 0 && hz <= maxHz && sda == wiredSda && boards.count(a); }
   void beginTransmission(int a) { addr = a; buf.clear(); }
   void write(int v) { if (v < 0 || v > 255) abort(); buf.push_back(v); }
   int endTransmission() {
-    if (!boards.count(addr)) return 2;
+    if (!reaches(addr)) return 2;
     Board &b = boards[addr];
     if (b.wide && buf.size() == 3) b.regs[buf[0]] = buf[1] << 8 | buf[2];
     if (!b.wide) for (size_t i = 1; i < buf.size(); i++) b.regs[buf[0] + i - 1] = buf[i];
@@ -21,7 +24,7 @@ struct FakeWire {
   }
   int requestFrom(int a, int n) {
     reply.clear();
-    if (!boards.count(a) || a == failRead) return 0;
+    if (!reaches(a) || a == failRead) return 0;
     Board &b = boards[a];
     if (b.wide && n != 2) abort();  // this pretend chip only does whole registers
     if (b.wide) reply = {b.regs[buf[0]] >> 8 & 255, b.regs[buf[0]] & 255};
