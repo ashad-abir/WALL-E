@@ -1,0 +1,31 @@
+#pragma once
+#include <cstdlib>
+#include <map>
+#include <vector>
+// Pretend boards. The INA226 has 16-bit registers, the others count up through 8-bit ones.
+struct Board { bool wide = false; std::map<int, int> regs; };
+struct FakeWire {
+  std::map<int, Board> boards;
+  int addr = 0;
+  std::vector<int> buf, reply;
+  void begin(int, int, int) {}
+  void beginTransmission(int a) { addr = a; buf.clear(); }
+  void write(int v) { if (v < 0 || v > 255) abort(); buf.push_back(v); }
+  int endTransmission() {
+    if (!boards.count(addr)) return 2;
+    Board &b = boards[addr];
+    if (b.wide && buf.size() == 3) b.regs[buf[0]] = buf[1] << 8 | buf[2];
+    if (!b.wide) for (size_t i = 1; i < buf.size(); i++) b.regs[buf[0] + i - 1] = buf[i];
+    return 0;
+  }
+  int requestFrom(int a, int n) {
+    if (!boards.count(a)) return 0;
+    Board &b = boards[a];
+    reply.clear();
+    if (b.wide) reply = {b.regs[buf[0]] >> 8 & 255, b.regs[buf[0]] & 255};
+    else for (int i = 0; i < n; i++) reply.push_back(b.regs[buf[0] + i] & 255);
+    return n;
+  }
+  int read() { int v = reply[0]; reply.erase(reply.begin()); return v; }
+};
+inline FakeWire Wire;

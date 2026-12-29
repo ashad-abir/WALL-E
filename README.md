@@ -37,6 +37,19 @@ All grounds must be connected together: battery, buck converter, motor driver an
 
 An earlier motor driver failed with VM shorted to GND. Before connecting a battery, check with a multimeter that VM and GND are not shorted. A fuse in the battery's positive wire and a 470 µF capacitor (25 V or more) across VM and GND are recommended.
 
+### Sensor and servo boards (I2C)
+
+`sensor_test` checks these boards. The driving sketch does not use them yet.
+
+| Board | Address | Wiring |
+| --- | --- | --- |
+| All three | | SDA to GPIO6, SCL to GPIO7, VCC to 3V3 (never 5V), GND to GND |
+| INA226 | 0x40 | IN+ from the 5 V buck converter, IN- to the ESP32 5V pin, VBS to battery + |
+| PCA9685 | 0x41 | A0 bridged, because the INA226 already uses 0x40 |
+| MPU6050 | 0x68 | AD0 to GND or empty |
+
+Wired like this, the INA226 measures the battery's voltage and the ESP32's current, not the current of the motors or servos.
+
 ## Folders
 
 | Path | Contents |
@@ -45,8 +58,9 @@ An earlier motor driver failed with VM shorted to GND. Before connecting a batte
 | `slam_test/` | Lidar mask (hides the robot's own parts from the lidar) and SLAM settings, both used by the launch file. `slam_test.launch.py` and `live_view.py` are an older map-only viewer that needs no ESP32 |
 | `wall_e_crawler_usb/` | ESP32 sketch for driving from the Pi. This is the one to use for the map and autonomous mode |
 | `wall_e_crawler_wifi/` | ESP32 sketch with its own Wi-Fi control page, which works without the Pi. It has no speed cap or ramp |
+| `sensor_test/` | ESP32 sketch that checks the INA226, PCA9685 and MPU6050 boards and prints live readings. Not yet tested on the real boards |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
-| `firmware_test/` | Test for the USB sketch that runs on a computer |
+| `firmware_test/` | Tests for the USB and sensor sketches that run on a computer |
 | `flash_via_pi.sh` | Compiles a sketch on a laptop and uploads it to the ESP32 through the Pi |
 
 ## Setup
@@ -77,6 +91,16 @@ PI=<pi-address> ./flash_via_pi.sh wall_e_crawler_usb
 ```
 
 For the Wi-Fi sketch, first copy `wall_e_crawler_wifi/secrets.example.h` to `secrets.h` in the same folder and set your own password there. Git ignores `secrets.h`.
+
+### Test the sensor boards
+
+Upload `sensor_test` the same way. It replaces the driving sketch, so upload `wall_e_crawler_usb` again afterwards. With the map and driving page stopped, read the report on the Pi:
+
+```bash
+python3 -m serial.tools.miniterm /dev/ttyACM0 115200
+```
+
+Press Ctrl+] to leave.
 
 ## Start the map and driving page
 
@@ -115,5 +139,6 @@ None of these need the robot. Run them from this folder:
 (cd autonomy && python3 test_wall_e.py)            # driving logic in a simulated room
 (cd autonomy && python3 test_wall_e.py --serve)    # try the page with a simulated robot: http://localhost:8099, PIN 1234
 (cd firmware_test && g++ -std=c++17 -Istubs test.cpp -o /tmp/t && /tmp/t)
+(cd firmware_test && g++ -std=c++17 -Isensor_stubs -Istubs test_sensors.cpp -o /tmp/ts && /tmp/ts)
 (cd led_test && python3 test_led.py)               # needs python3-serial
 ```

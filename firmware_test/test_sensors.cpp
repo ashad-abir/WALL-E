@@ -1,0 +1,55 @@
+// Runs the sensor test sketch on the laptop: g++ -std=c++17 -Isensor_stubs -Istubs test_sensors.cpp -o /tmp/ts && /tmp/ts
+#include <cstdint>
+#include "fake_arduino.h"
+enum { INPUT_PULLDOWN = 100 };
+inline int lines[32];  // levels on the input pins
+inline int digitalRead(int p) { return lines[p]; }
+int gpio_get_level(int p) { return lines[p]; }
+inline void delay(int ms) { now_ms += ms; }
+
+#include "../sensor_test/sensor_test.ino"
+#undef NDEBUG
+#include <cassert>
+
+bool said(const char *s) { return usb.out.find(s) != std::string::npos; }
+void run() { usb.out.clear(); loop(); }
+void put16(Board &b, int reg, int v) { b.regs[reg] = v >> 8 & 255; b.regs[reg + 1] = v & 255; }
+
+int main() {
+  Board ina{true, {{0xFE, 0x5449}, {0x02, 9280}, {0x01, 4000}}};  // 11.6 V, 10 mV = 100 mA
+  Board pca, mpu;
+  mpu.regs[0x75] = 0x68;
+  put16(mpu, 0x3F, 16384);   // 1 g on z
+  put16(mpu, 0x47, -1310);   // -10 degrees/s around z
+  pins[STBY] = HIGH;
+  lines[SDA_PIN] = lines[SCL_PIN] = HIGH;
+  setup();
+  assert(pins[STBY] == LOW && pulledUp);
+
+  run(); assert(said("0x40") && said("0x41") && said("0x68") && said("nothing") && said("swapped"));
+  Wire.boards = {{0x40, ina}, {0x41, pca}, {0x68, mpu}};  // plugged in while running
+  run();
+  assert(said("battery 11.60 V, ESP32 current 100 mA") && said("z 1.00 g") && said("z -10.0 deg/s"));
+  assert(said("ALL 3 BOARDS OK") && !said("On the bus"));
+  assert(Wire.boards[0x41].regs[0xFD] == 0x10 && Wire.boards[0x41].regs[0xFE] == 121);  // outputs off
+  assert(Wire.boards[0x41].regs[0x00] & 0x10);   // and asleep
+  assert(Wire.boards[0x40].regs[0x00] == 0x4527);
+
+  Wire.boards[0x40].regs[0x01] = 0xFFFF & -400;  // current flowing backwards
+  run(); assert(said("current -10 mA"));
+  Wire.boards[0x40].regs[0x01] = 0x7FFF;
+  run(); assert(said("OVER RANGE"));
+
+  Wire.boards = {{0x40, pca}, {0x69, mpu}};      // A0 not bridged, AD0 high
+  run(); assert(said("A0 solder bridge") && said("connect AD0") && said("On the bus: 0x40 0x69"));
+  Wire.boards = {{0x40, ina}, {0x41, pca}, {0x68, mpu}};
+  Wire.boards[0x68].regs[0x75] = 0x70;           // a common substitute chip
+  run(); assert(said("ALL 3 BOARDS OK") && said("0x70 (not a real"));
+  Wire.boards[0x68].regs[0x3F] = 0;              // all zeros
+  run(); assert(said("NO DATA") && !said("ALL 3"));
+
+  lines[SDA_PIN] = LOW;
+  run(); assert(said("BUS STUCK: SDA low, SCL ok"));
+  setup(); assert(!pulledUp);
+  puts("OK");
+}
