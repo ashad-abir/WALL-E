@@ -160,6 +160,8 @@ class Driving(unittest.TestCase):
         robot = ready()
         robot.link_at = 5
         self.assertIn("lidar", robot.start_auto("me", 5))
+        self.assertIn("lidar", robot.start_auto("me", 5, sent=1))  # not hidden by a slow connection
+        self.assertIn("front", ready(None).start_auto("me", 0, sent=-5))
         self.assertEqual(robot.mode, "manual")
 
     def test_manual_hold_to_drive_and_mode_switch(self):

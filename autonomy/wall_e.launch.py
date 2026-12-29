@@ -77,6 +77,8 @@ def camera(drivers='/sys/bus/i2c/drivers'):
             settings.update(json.load(f).get('camera') or {})
     except FileNotFoundError:
         pass
+    except (ValueError, TypeError, AttributeError) as e:
+        print(f'Ignored the camera settings in config.json, which has a mistake: {e}')
     with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
         yaml.safe_dump({'camera': {'ros__parameters': settings}}, f)
     return [ExecuteProcess(output='screen', cmd=['bash', '-c', (

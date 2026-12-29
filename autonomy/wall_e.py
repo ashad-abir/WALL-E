@@ -249,10 +249,11 @@ class Robot:
         sent = now if sent is None else sent
         with self.lock:
             problem = self.problem(now)
-            if not (abs(now - sent) <= MAX_AGE and sent >= self.sent_at):  # maybe STOP was pressed since
-                problem = "Slow connection: Autonomous did not start. Press it again"
-            if self.cfg["front_deg"] is None:
+            if not problem and self.cfg["front_deg"] is None:
                 problem = "Set the robot's front first"
+            # Late, or STOP was pressed since.
+            if not problem and not (abs(now - sent) <= MAX_AGE and sent >= self.sent_at):
+                problem = "Slow connection: Autonomous did not start. Press it again"
             if problem:
                 return problem
             self.mode, self.note, self.owner = "auto", "Exploring", owner

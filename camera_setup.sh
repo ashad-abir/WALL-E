@@ -25,7 +25,9 @@ check() {
     fi
   done
   echo "No camera found. Driver messages:"
-  sudo dmesg | grep -iE 'imx219|ov5647|imx708|rp1-cfe' | tail -20 || echo "(none: is the driver on in $CONFIG?)"
+  local messages
+  messages=$(sudo dmesg) || return 1  # sudo has said why
+  grep -iE 'imx219|ov5647|imx708|rp1-cfe' <<< "$messages" | tail -20 || echo "(none: is the driver on in $CONFIG?)"
   echo "If the driver is on, switch the Pi off and check the ribbon cable at both ends."
   return 1
 }

@@ -113,9 +113,9 @@ async function halt(){
   for(let i=0;i<5&&n===halts;i++){ // again until it arrives, unless a button was pressed since
     try{await fetch('/stop',{method:'POST',signal:AbortSignal.timeout(1000),priority:'high'});return}catch(e){say('STOP did not reach WALL-E yet')}}}
 function push(b){
-  if(!clock.length||b&&flying>1)return; // two at a time: more would only queue up behind each other
+  if(b&&(!clock.length||flying>1))return; // two at a time: more would only queue up behind each other
   const s=+$('s').value;flying++;
-  api('/drive',{l:b?b.dataset.l*s:0,r:b?b.dataset.r*s:0,t:wallTime()},1000)
+  api('/drive',{l:b?b.dataset.l*s:0,r:b?b.dataset.r*s:0,t:clock.length?wallTime():undefined},1000) // a release goes out even without a clock
     .catch(e=>{if(b)say(e.name==='Error'?e.message:'Slow connection: a command did not reach WALL-E')}).finally(()=>flying--)}
 function release(){if(!held)return;clearInterval(timer);held.classList.remove('on');held=null;push(null)}
 $('pad').querySelectorAll('button').forEach(b=>{
