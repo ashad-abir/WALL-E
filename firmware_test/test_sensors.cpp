@@ -40,6 +40,12 @@ int main() {
   Wire.boards[0x40].regs[0x01] = 0x7FFF;
   run(); assert(said("OVER RANGE"));
 
+  Wire.failRead = 0x40;                          // a bad connection is not a wrong chip
+  run(); assert(said("INA226   READ FAILED") && !said("WRONG CHIP"));
+  Wire.beginTransmission(0x68); Wire.write(0x75);
+  assert(Wire.requestFrom(0x68, 1) == 1 && Wire.requestFrom(0x55, 1) == 0 && Wire.read() == -1);
+  Wire.failRead = -1;
+
   Wire.boards = {{0x40, pca}, {0x69, mpu}};      // A0 not bridged, AD0 high
   run(); assert(said("A0 solder bridge") && said("connect AD0") && said("On the bus: 0x40 0x69"));
   Wire.boards = {{0x40, ina}, {0x41, pca}, {0x68, mpu}};

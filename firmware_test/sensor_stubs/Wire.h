@@ -7,6 +7,7 @@ struct Board { bool wide = false; std::map<int, int> regs; };
 struct FakeWire {
   std::map<int, Board> boards;
   int addr = 0;
+  int failRead = -1;  // this address accepts writes but answers no reads
   std::vector<int> buf, reply;
   void begin(int, int, int) {}
   void beginTransmission(int a) { addr = a; buf.clear(); }
@@ -19,13 +20,13 @@ struct FakeWire {
     return 0;
   }
   int requestFrom(int a, int n) {
-    if (!boards.count(a)) return 0;
-    Board &b = boards[a];
     reply.clear();
+    if (!boards.count(a) || a == failRead) return 0;
+    Board &b = boards[a];
     if (b.wide) reply = {b.regs[buf[0]] >> 8 & 255, b.regs[buf[0]] & 255};
     else for (int i = 0; i < n; i++) reply.push_back(b.regs[buf[0] + i] & 255);
     return n;
   }
-  int read() { int v = reply[0]; reply.erase(reply.begin()); return v; }
+  int read() { if (reply.empty()) return -1; int v = reply[0]; reply.erase(reply.begin()); return v; }
 };
 inline FakeWire Wire;

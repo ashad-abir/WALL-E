@@ -67,7 +67,11 @@ bool checkIna() {
     usb.printf("INA226   MISSING at 0x40\n");
     return false;
   }
-  if (!readBytes(INA, 0xFE, id, 2) || word16(id) != 0x5449) {
+  if (!readBytes(INA, 0xFE, id, 2)) {
+    usb.printf("INA226   READ FAILED\n");
+    return false;
+  }
+  if (word16(id) != 0x5449) {
     usb.printf("INA226   WRONG CHIP at 0x40%s\n",
                answers(PCA) ? "" : ": probably the PCA9685, check its A0 solder bridge");
     return false;
