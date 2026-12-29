@@ -1,5 +1,8 @@
-# Lidar + scan mask + SLAM + driver and web page. Uses scan_mask.py and params.yaml from ~/slam_test.
+# Lidar + scan mask + SLAM + camera + driver and web page. Uses scan_mask.py and params.yaml from ~/slam_test.
+# The camera needs camera_setup.sh once; everything else also works without a camera.
 # Ports can be forced with WALLE_LIDAR_PORT and WALLE_ESP_PORT.
+import glob
+import json
 import os
 import tempfile
 
@@ -38,12 +41,49 @@ def find_ports():
 def slam_params():
     with open(f'{SLAM_TEST}/params.yaml') as f:
         params = yaml.safe_load(f)
-    # Match 5 scans a second: with no wheel odometry the robot may turn at most 20 deg between matches.
+    # Match 5 scans a second: with no wheel odometry the lidar has to find every movement, and without
+    # the MPU6050 the robot may turn at most 20 deg between matches.
     params['slam_toolbox']['ros__parameters'].update(
-        scan_topic='/scan_slam', minimum_time_interval=0.2, map_update_interval=2.0)
+        scan_topic='/scan_slam', minimum_time_interval=0.2, map_update_interval=1.0)
     with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
         yaml.safe_dump(params, f)
     return f.name
+
+
+# Full view of each sensor: the sensor's own picture size, and the height of a picture 480 wide.
+CAMERAS = {'imx219': ('1640:1232', 360), 'ov5647': ('1296:972', 360), 'imx708': ('2304:1296', 270)}
+
+
+def camera(drivers='/sys/bus/i2c/drivers'):
+    """The camera node, as built by camera_setup.sh. If it stops, everything else goes on."""
+    install = os.path.expanduser('~/camera_ws/install')
+    if not os.path.exists(f'{install}/camera_ros/lib/camera_ros/camera_node'):
+        print('No camera node in ~/camera_ws. For the camera, run camera_setup.sh once')
+        return []
+    # A driver only keeps a device here when the sensor has answered.
+    found = [name for name in CAMERAS if glob.glob(f'{drivers}/{name}/*-00*')]
+    if not found:
+        print('The Pi found no camera. Try: camera_setup.sh check')
+        return []
+    mode, height = CAMERAS[found[0]]
+    # About 15 KB a picture. Bigger ones hold up the driving commands on slow Wi-Fi.
+    settings = {'width': 480, 'height': height, 'sensor_mode': mode, 'jpeg_quality': 50,
+                'FrameDurationLimits': [66666, 66666]}  # 15 pictures a second
+    if found[0] == 'imx708':
+        settings['AfMode'] = 2  # continuous autofocus; the others have a fixed lens
+    print(f'Camera: {found[0]}')
+    try:
+        with open(f'{HERE}/config.json') as f:
+            settings.update(json.load(f).get('camera') or {})
+    except FileNotFoundError:
+        pass
+    except (ValueError, TypeError, AttributeError) as e:
+        print(f'Ignored the camera settings in config.json, which has a mistake: {e}')
+    with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
+        yaml.safe_dump({'camera': {'ros__parameters': settings}}, f)
+    return [ExecuteProcess(output='screen', cmd=['bash', '-c', (
+        f'source {install}/setup.bash && exec {install}/camera_ros/lib/camera_ros/camera_node '
+        f'--ros-args -r __node:=camera --params-file {f.name}')])]
 
 
 def generate_launch_description():
@@ -57,11 +97,10 @@ def generate_launch_description():
         ExecuteProcess(cmd=['python3', f'{SLAM_TEST}/scan_mask.py'], output='screen'),
         Node(package='tf2_ros', executable='static_transform_publisher',
              arguments=['--frame-id', 'base_footprint', '--child-frame-id', 'laser']),
-        Node(package='tf2_ros', executable='static_transform_publisher',
-             arguments=['--frame-id', 'odom', '--child-frame-id', 'base_footprint']),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(share('slam_toolbox') + '/launch/online_async_launch.py'),
             launch_arguments={'use_sim_time': 'false', 'slam_params_file': slam_params()}.items()),
-        driver,
+        *camera(),
+        driver,  # also sends odom -> base_footprint, from the MPU6050
         RegisterEventHandler(OnProcessExit(target_action=driver, on_exit=[EmitEvent(event=Shutdown())])),
     ])

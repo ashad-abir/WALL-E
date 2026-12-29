@@ -11,12 +11,16 @@ A small tracked robot that builds a live map with a lidar and is driven from a w
 | Lidar and live map | Yes |
 | Manual driving from the web page | Yes |
 | Autonomous mode (explores and avoids obstacles by itself) | Yes, first runs on 26 December 2026 |
+| Turning measured by the MPU6050 for the map | Works while parked and moved by hand, not yet while driving |
+| Live camera on the web page | Sends 15 pictures a second, not yet checked in a browser |
 
 ## Hardware
 
 - Raspberry Pi 5 with Ubuntu 24.04 and ROS 2 Jazzy
 - ESP32-C6 board, connected to the Pi by USB
 - RPLIDAR A1, connected to the Pi by USB
+- MPU6050 motion sensor, connected to the ESP32 (optional)
+- Camera with an IMX219 sensor, connected to the Pi (optional)
 - TB6612FNG motor driver and two 12 V DC gear motors
 - 3S LiPo battery (11.1 V, 12.6 V when full)
 - Buck converter set to 10 V, 3 A, between the battery and the motor driver's VM pin
@@ -37,6 +41,19 @@ All grounds must be connected together: battery, buck converter, motor driver an
 
 An earlier motor driver failed with VM shorted to GND. Before connecting a battery, check with a multimeter that VM and GND are not shorted. A fuse in the battery's positive wire and a 470 µF capacitor (25 V or more) across VM and GND are recommended.
 
+### Sensor and servo boards (I2C)
+
+`sensor_test` checks these boards. The driving sketch uses only the MPU6050, and also works without it.
+
+| Board | Address | Wiring |
+| --- | --- | --- |
+| All three | | SDA to GPIO6, SCL to GPIO7, VCC to 3V3 (never 5V), GND to GND |
+| INA226 | 0x40 | IN+ from the 5 V buck converter, IN- to the ESP32 5V pin, VBS to battery + |
+| PCA9685 | 0x41 | A0 bridged, because the INA226 already uses 0x40 |
+| MPU6050 | 0x68 | AD0 to GND or empty. Fix it firmly to the robot, at any angle |
+
+Wired like this, the INA226 measures the battery's voltage and the ESP32's current, not the current of the motors or servos.
+
 ## Folders
 
 | Path | Contents |
@@ -45,8 +62,11 @@ An earlier motor driver failed with VM shorted to GND. Before connecting a batte
 | `slam_test/` | Lidar mask (hides the robot's own parts from the lidar) and SLAM settings, both used by the launch file. `slam_test.launch.py` and `live_view.py` are an older map-only viewer that needs no ESP32 |
 | `wall_e_crawler_usb/` | ESP32 sketch for driving from the Pi. This is the one to use for the map and autonomous mode |
 | `wall_e_crawler_wifi/` | ESP32 sketch with its own Wi-Fi control page, which works without the Pi. It has no speed cap or ramp |
+| `sensor_test/` | ESP32 sketch that checks the INA226, PCA9685 and MPU6050 boards and prints live readings. On the real boards, the PCA9685 and MPU6050 answered and the INA226 did not |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
-| `firmware_test/` | Test for the USB sketch that runs on a computer |
+| `firmware_test/` | Tests for the USB and sensor sketches that run on a computer |
+| `camera_setup.sh` | Turns on the camera driver and builds the camera software on the Pi |
+| `start_wall_e.sh` | Starts the map, camera and driving page in the background on the Pi |
 | `flash_via_pi.sh` | Compiles a sketch on a laptop and uploads it to the ESP32 through the Pi |
 
 ## Setup
@@ -66,6 +86,19 @@ scp -r slam_test <user>@<pi-address>:slam_test
 
 The user on the Pi must be in the `dialout` group to use the USB ports.
 
+### Camera
+
+Connect the camera while the Pi is switched off. Copy `camera_setup.sh` to the Pi and run it. It turns on the camera driver and builds the camera software, which takes a while:
+
+```bash
+./camera_setup.sh          # WALL-E's camera has an IMX219 sensor. For others: ./camera_setup.sh ov5647 or imx708
+sudo reboot
+```
+
+The camera can be in either of the two sockets. After the restart, `./camera_setup.sh check` says whether the camera is found. `./camera_setup.sh undo` turns the driver off again. The original `config.txt` is kept as `config.txt.before-wall-e`.
+
+If the picture is upside down, add `"camera": {"orientation": 180}` to `~/wall_e/config.json` on the Pi and restart the launch file.
+
 ### Upload the ESP32 sketch
 
 Use the Arduino IDE with the `esp32` boards package (version 3.x) and the board **ESP32C6 Dev Module**, and upload `wall_e_crawler_usb`.
@@ -77,6 +110,16 @@ PI=<pi-address> ./flash_via_pi.sh wall_e_crawler_usb
 ```
 
 For the Wi-Fi sketch, first copy `wall_e_crawler_wifi/secrets.example.h` to `secrets.h` in the same folder and set your own password there. Git ignores `secrets.h`.
+
+### Test the sensor boards
+
+Upload `sensor_test` the same way. It replaces the driving sketch, so upload `wall_e_crawler_usb` again afterwards. With the map and driving page stopped, read the report on the Pi:
+
+```bash
+python3 -m serial.tools.miniterm /dev/ttyACM0 115200
+```
+
+Press Ctrl+] to leave.
 
 ## Start the map and driving page
 
@@ -90,6 +133,14 @@ For the Wi-Fi sketch, first copy `wall_e_crawler_wifi/secrets.example.h` to `sec
 
 3. Open `http://<pi-address>:8080` on a device on the same network. Enter the PIN that the program prints when it starts.
 4. The first time, press **Set front** and tap the map at a point straight ahead of the robot. Autonomous mode needs this.
+
+Keep the robot still for the first few seconds, while the MPU6050 measures its own offset. The page then shows how far the robot has turned. The MPU6050 tells the map only about turning, and corrects the lidar scans that are smeared by a fast turn. How far the robot has moved is still found by matching the lidar to the map. The map grows while the robot moves and is redrawn about once a second. The red lidar points are always live.
+
+The camera picture is in the corner of the map. Tap it to enlarge it. The camera only sends pictures while a page shows them.
+
+The page works best with a fast connection between your device and the Pi. **Delay** at the bottom shows how long the Pi takes to answer. When it goes over 250 ms, the camera sends fewer pictures so that driving comes first. The Pi ignores drive commands that arrive more than half a second late. For bigger pictures on good Wi-Fi, add `"camera": {"width": 640, "height": 480, "jpeg_quality": 80}` to `~/wall_e/config.json`.
+
+To start everything in the background instead, so that it keeps running after you log out, copy `start_wall_e.sh` to the Pi's home folder and run `./start_wall_e.sh`. The PIN is in the log file it names. Stop it with `pkill -INT -f '[w]all_e.launch.py'`. A plain `kill` leaves parts of it running.
 
 Keep the terminal open while driving. To finish, press Ctrl+C, run `sudo poweroff`, and wait for the Pi to shut down before switching the robot off.
 
@@ -114,6 +165,7 @@ None of these need the robot. Run them from this folder:
 ```bash
 (cd autonomy && python3 test_wall_e.py)            # driving logic in a simulated room
 (cd autonomy && python3 test_wall_e.py --serve)    # try the page with a simulated robot: http://localhost:8099, PIN 1234
-(cd firmware_test && g++ -std=c++17 -Istubs test.cpp -o /tmp/t && /tmp/t)
+(cd firmware_test && g++ -std=c++17 -Isensor_stubs -Istubs test.cpp -o /tmp/t && /tmp/t)
+(cd firmware_test && g++ -std=c++17 -Isensor_stubs -Istubs test_sensors.cpp -o /tmp/ts && /tmp/ts)
 (cd led_test && python3 test_led.py)               # needs python3-serial
 ```
