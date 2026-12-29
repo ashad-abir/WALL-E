@@ -6,6 +6,8 @@ The ESP32's MPU6050 tells SLAM how far the robot turned; lidar matching finds th
 Robot and the web server hold no ROS code, so test_wall_e.py can run them in a simulated room.
 """
 import base64
+import bisect
+import collections
 import hmac
 import json
 import math
@@ -71,6 +73,35 @@ class Heading:
         self.at = -1e9
         self.offset = self.up = None    # None until measured
         self.ms, self.still = None, []
+        self.past = collections.deque(maxlen=200)  # (clock time, yaw) of the last seconds
+
+    def note(self, clock):
+        self.past.append((clock, self.yaw))
+
+    def straighten(self, ranges, step, start, seconds):
+        """The scan as if every beam had been measured at its start, when the robot turned meanwhile.
+
+        A scan takes over 0.1 s, so a fast turn smears it by many degrees. The A1 measures from the
+        last beam to the first one (rplidar_ros reverses them).
+        """
+        past = list(self.past)
+        if len(past) < 2 or past[0][0] > start or start + seconds - past[-1][0] > 0.05:
+            return ranges
+        times, n = [t for t, _ in past], len(ranges)
+
+        def yaw(t):
+            i = min(max(bisect.bisect(times, t), 1), len(past) - 1)
+            (t0, y0), (t1, y1) = past[i - 1], past[i]
+            return y0 + (y1 - y0) * min(1, (t - t0) / max(t1 - t0, 1e-6))
+
+        first, turned = yaw(start), [math.inf] * n
+        for i, r in enumerate(ranges):
+            if math.isfinite(r):
+                k = round(i + (yaw(start + seconds * (n - 1 - i) / n) - first) / step)
+                k %= round(math.tau / step)
+                if k < n:
+                    turned[k] = min(turned[k], r)
+        return turned
 
     def read(self, line, driving, now):
         """Takes one "I ..." line from the ESP32. False if it is damaged."""
@@ -435,6 +466,9 @@ def main():
         if any(robot.out) or robot.heading.turning(now):  # also when turned by hand
             moved_at[0] = now
         if scans[0] < 50 or now - moved_at[0] < 2:
+            if robot.heading.turning(now):
+                m.ranges = robot.heading.straighten(m.ranges, m.angle_increment,
+                                                    m.header.stamp.sec + m.header.stamp.nanosec / 1e9, m.scan_time)
             slam_scan.publish(m)
 
     def on_map(m):
@@ -463,8 +497,9 @@ def main():
 
     def send_turn():
         with turn_lock:
-            t = TransformStamped()
-            t.header.stamp = node.get_clock().now().to_msg()
+            t, clock = TransformStamped(), node.get_clock().now()
+            robot.heading.note(clock.nanoseconds / 1e9)
+            t.header.stamp = clock.to_msg()
             t.header.frame_id, t.child_frame_id = "odom", "base_footprint"
             t.transform.rotation.z = math.sin(robot.heading.yaw / 2)
             t.transform.rotation.w = math.cos(robot.heading.yaw / 2)

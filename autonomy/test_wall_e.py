@@ -241,6 +241,23 @@ class Turning(unittest.TestCase):
         self.assertEqual(self.h.status(self.now + 1), "no data")
         self.assertFalse(self.h.turning(self.now + 1))
 
+    def test_scan_during_a_turn_is_straightened(self):
+        # Turning left at 100 deg/s, seen by a lidar that measures from +180 to -180 degrees in 0.135 s.
+        for i in range(30):
+            self.h.yaw = math.radians(100 * i * 0.01)
+            self.h.note(50 + i * 0.01)
+        sim, seen, still = Sim(), [], []
+        for i in range(360):
+            a = math.radians(i - 180)
+            still.append(sim.ray(sim.yaw + a))
+            seen.append(sim.ray(sim.yaw + a + math.radians(100 * 0.135 * (359 - i) / 360)))
+        better = self.h.straighten(seen, math.radians(1), 50.0, 0.135)
+        wrong = lambda scan: sum(abs(a - b) > 0.1 for a, b in zip(scan, still) if math.isfinite(a))
+        self.assertGreater(wrong(seen), 100)
+        self.assertLess(wrong(better), 15)
+        self.assertGreater(sum(map(math.isfinite, better)), 335)
+        self.assertIs(self.h.straighten(seen, math.radians(1), 60.0, 0.135), seen)  # no readings then
+
     def test_shaking_is_not_standing_still(self):
         self.feed(5, noise=5)
         self.assertEqual(self.h.status(self.now), "keep the robot still")

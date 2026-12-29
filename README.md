@@ -65,7 +65,7 @@ Wired like this, the INA226 measures the battery's voltage and the ESP32's curre
 | `sensor_test/` | ESP32 sketch that checks the INA226, PCA9685 and MPU6050 boards and prints live readings. Not yet tested on the real boards |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
 | `firmware_test/` | Tests for the USB and sensor sketches that run on a computer |
-| `camera_setup.sh` | Installs the camera driver on the Pi |
+| `camera_setup.sh` | Builds the camera software on the Pi |
 | `flash_via_pi.sh` | Compiles a sketch on a laptop and uploads it to the ESP32 through the Pi |
 
 ## Setup
@@ -87,14 +87,14 @@ The user on the Pi must be in the `dialout` group to use the USB ports.
 
 ### Camera
 
-Connect the Raspberry Pi camera while the Pi is switched off. Copy `camera_setup.sh` to the Pi, run it once and restart the Pi:
+Connect the Raspberry Pi camera while the Pi is switched off. Copy `camera_setup.sh` to the Pi, run it once and restart the Pi. It builds the camera software, which takes a while:
 
 ```bash
-sudo ./camera_setup.sh
+./camera_setup.sh
 sudo reboot
 ```
 
-If the picture is upside down or shows too small a part of the view, add camera settings to `~/wall_e/config.json` on the Pi, for example `"camera": {"orientation": 180, "sensor_mode": "1640:1232"}`. The possible modes depend on the camera, and the launch file prints them. Then restart the launch file.
+The settings are for Camera Module 3. If the picture is upside down, or for another camera, add settings to `~/wall_e/config.json` on the Pi and restart the launch file, for example `"camera": {"orientation": 180}` or `"camera": {"height": 480, "sensor_mode": "1640:1232"}`.
 
 ### Upload the ESP32 sketch
 
@@ -131,7 +131,7 @@ Press Ctrl+] to leave.
 3. Open `http://<pi-address>:8080` on a device on the same network. Enter the PIN that the program prints when it starts.
 4. The first time, press **Set front** and tap the map at a point straight ahead of the robot. Autonomous mode needs this.
 
-Keep the robot still for the first two seconds, while the MPU6050 measures its own offset. The page then shows how far the robot has turned. The MPU6050 tells the map only about turning. How far the robot has moved is still found by matching the lidar to the map. The map grows while the robot moves and is redrawn about once a second. The red lidar points are always live.
+Keep the robot still for the first two seconds, while the MPU6050 measures its own offset. The page then shows how far the robot has turned. The MPU6050 tells the map only about turning, and corrects the lidar scans that are smeared by a fast turn. How far the robot has moved is still found by matching the lidar to the map. The map grows while the robot moves and is redrawn about once a second. The red lidar points are always live.
 
 The camera picture is in the corner of the map. Tap it to enlarge it. The camera only sends pictures while a page shows them.
 

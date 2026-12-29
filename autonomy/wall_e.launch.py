@@ -6,7 +6,7 @@ import os
 import tempfile
 
 import yaml
-from ament_index_python.packages import PackageNotFoundError, get_package_share_directory as share
+from ament_index_python.packages import get_package_share_directory as share
 from launch import LaunchDescription
 from launch.actions import EmitEvent, ExecuteProcess, IncludeLaunchDescription, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
@@ -50,19 +50,24 @@ def slam_params():
 
 
 def camera():
-    try:
-        share('camera_ros')
-    except PackageNotFoundError:
-        print('camera_ros is not installed: no camera. Run camera_setup.sh')
+    """The camera node, as built by camera_setup.sh. If it stops, everything else goes on."""
+    install = os.path.expanduser('~/camera_ws/install')
+    if not os.path.exists(f'{install}/camera_ros/lib/camera_ros/camera_node'):
+        print('No camera node in ~/camera_ws. For the camera, run camera_setup.sh once')
         return []
-    settings = {'width': 640, 'height': 480, 'jpeg_quality': 80, 'FrameDurationLimits': [66666, 66666]}  # 15 a second
+    # The full view of Camera Module 3, 15 pictures a second, continuous autofocus (2).
+    settings = {'width': 640, 'height': 360, 'sensor_mode': '2304:1296', 'AfMode': 2,
+                'FrameDurationLimits': [66666, 66666], 'jpeg_quality': 80}
     try:
         with open(f'{HERE}/config.json') as f:
             settings.update(json.load(f).get('camera') or {})
     except FileNotFoundError:
         pass
-    return [Node(package='camera_ros', executable='camera_node', name='camera', output='screen',
-                 parameters=[settings])]
+    with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
+        yaml.safe_dump({'camera': {'ros__parameters': settings}}, f)
+    return [ExecuteProcess(output='screen', cmd=['bash', '-c', (
+        f'source {install}/setup.bash && exec {install}/camera_ros/lib/camera_ros/camera_node '
+        f'--ros-args -r __node:=camera --params-file {f.name}')])]
 
 
 def generate_launch_description():
