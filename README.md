@@ -11,12 +11,16 @@ A small tracked robot that builds a live map with a lidar and is driven from a w
 | Lidar and live map | Yes |
 | Manual driving from the web page | Yes |
 | Autonomous mode (explores and avoids obstacles by itself) | Yes, first runs on 26 December 2026 |
+| Turning measured by the MPU6050 for the map | Not yet |
+| Live camera on the web page | Not yet |
 
 ## Hardware
 
 - Raspberry Pi 5 with Ubuntu 24.04 and ROS 2 Jazzy
 - ESP32-C6 board, connected to the Pi by USB
 - RPLIDAR A1, connected to the Pi by USB
+- MPU6050 motion sensor, connected to the ESP32 (optional)
+- Raspberry Pi camera, connected to the Pi (optional)
 - TB6612FNG motor driver and two 12 V DC gear motors
 - 3S LiPo battery (11.1 V, 12.6 V when full)
 - Buck converter set to 10 V, 3 A, between the battery and the motor driver's VM pin
@@ -39,14 +43,14 @@ An earlier motor driver failed with VM shorted to GND. Before connecting a batte
 
 ### Sensor and servo boards (I2C)
 
-`sensor_test` checks these boards. The driving sketch does not use them yet.
+`sensor_test` checks these boards. The driving sketch uses only the MPU6050, and also works without it.
 
 | Board | Address | Wiring |
 | --- | --- | --- |
 | All three | | SDA to GPIO6, SCL to GPIO7, VCC to 3V3 (never 5V), GND to GND |
 | INA226 | 0x40 | IN+ from the 5 V buck converter, IN- to the ESP32 5V pin, VBS to battery + |
 | PCA9685 | 0x41 | A0 bridged, because the INA226 already uses 0x40 |
-| MPU6050 | 0x68 | AD0 to GND or empty |
+| MPU6050 | 0x68 | AD0 to GND or empty. Fix it firmly to the robot, at any angle |
 
 Wired like this, the INA226 measures the battery's voltage and the ESP32's current, not the current of the motors or servos.
 
@@ -61,6 +65,7 @@ Wired like this, the INA226 measures the battery's voltage and the ESP32's curre
 | `sensor_test/` | ESP32 sketch that checks the INA226, PCA9685 and MPU6050 boards and prints live readings. Not yet tested on the real boards |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
 | `firmware_test/` | Tests for the USB and sensor sketches that run on a computer |
+| `camera_setup.sh` | Installs the camera driver on the Pi |
 | `flash_via_pi.sh` | Compiles a sketch on a laptop and uploads it to the ESP32 through the Pi |
 
 ## Setup
@@ -79,6 +84,17 @@ scp -r slam_test <user>@<pi-address>:slam_test
 ```
 
 The user on the Pi must be in the `dialout` group to use the USB ports.
+
+### Camera
+
+Connect the Raspberry Pi camera while the Pi is switched off. Copy `camera_setup.sh` to the Pi, run it once and restart the Pi:
+
+```bash
+sudo ./camera_setup.sh
+sudo reboot
+```
+
+If the picture is upside down or shows too small a part of the view, add camera settings to `~/wall_e/config.json` on the Pi, for example `"camera": {"orientation": 180, "sensor_mode": "1640:1232"}`. The possible modes depend on the camera, and the launch file prints them. Then restart the launch file.
 
 ### Upload the ESP32 sketch
 
@@ -115,6 +131,10 @@ Press Ctrl+] to leave.
 3. Open `http://<pi-address>:8080` on a device on the same network. Enter the PIN that the program prints when it starts.
 4. The first time, press **Set front** and tap the map at a point straight ahead of the robot. Autonomous mode needs this.
 
+Keep the robot still for the first two seconds, while the MPU6050 measures its own offset. The page then shows how far the robot has turned. The MPU6050 tells the map only about turning. How far the robot has moved is still found by matching the lidar to the map. The map grows while the robot moves and is redrawn about once a second. The red lidar points are always live.
+
+The camera picture is in the corner of the map. Tap it to enlarge it. The camera only sends pictures while a page shows them.
+
 Keep the terminal open while driving. To finish, press Ctrl+C, run `sudo poweroff`, and wait for the Pi to shut down before switching the robot off.
 
 If the lidar's surroundings on the robot change, for example after moving cables, put the robot in open space and measure the mask again while the launch file is running. Then restart it:
@@ -138,7 +158,7 @@ None of these need the robot. Run them from this folder:
 ```bash
 (cd autonomy && python3 test_wall_e.py)            # driving logic in a simulated room
 (cd autonomy && python3 test_wall_e.py --serve)    # try the page with a simulated robot: http://localhost:8099, PIN 1234
-(cd firmware_test && g++ -std=c++17 -Istubs test.cpp -o /tmp/t && /tmp/t)
+(cd firmware_test && g++ -std=c++17 -Isensor_stubs -Istubs test.cpp -o /tmp/t && /tmp/t)
 (cd firmware_test && g++ -std=c++17 -Isensor_stubs -Istubs test_sensors.cpp -o /tmp/ts && /tmp/ts)
 (cd led_test && python3 test_led.py)               # needs python3-serial
 ```

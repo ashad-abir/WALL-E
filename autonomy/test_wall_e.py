@@ -5,11 +5,19 @@ python3 test_wall_e.py          run the tests
 python3 test_wall_e.py --serve  open the web page on http://localhost:8099 with a simulated robot (PIN 1234)
 """
 import base64
+import contextlib
+import importlib.util
+import io
 import json
 import math
+import os
+import pty
+import random
+import select
 import sys
 import threading
 import time
+import tty
 import unittest
 import urllib.error
 import urllib.request
@@ -173,13 +181,105 @@ class Driving(unittest.TestCase):
         self.assertEqual((robot.mode, robot.tick(0)), ("manual", (0, 0)))
 
 
+class Turning(unittest.TestCase):
+    """The heading from a simulated MPU6050 with an offset, noise and a tilted mounting."""
+    OFFSET = (-7.9, 1.5, 2.0)  # measured on the real board, 2026-12-29
+    TILT = math.radians(20)    # rolled around its x axis
+
+    def setUp(self):
+        self.h, self.ms, self.now, self.rng = wall_e.Heading(), 2**32 - 5000, 0.0, random.Random(1)
+
+    def feed(self, seconds, rate=0.0, driving=False, noise=0.1, keep=lambda i: True):
+        up = (0.0, math.sin(self.TILT), math.cos(self.TILT))
+        for i in range(round(seconds * 100)):
+            self.ms, self.now = (self.ms + 10) & 0xFFFFFFFF, self.now + 0.01
+            gyro = [rate * u + o + self.rng.gauss(0, noise) for u, o in zip(up, self.OFFSET)]
+            acc = [1.08 * u + self.rng.gauss(0, 0.01) for u in up]
+            v = [round(a * 16384) for a in acc] + [round(g * 65.5) for g in gyro]
+            line = b"I %d %d %d %d %d %d %d %d" % (self.ms, *v, (self.ms + sum(v)) & 255)
+            if keep(i):
+                self.assertTrue(self.h.read(line, driving, self.now))
+
+    def degrees(self):
+        return math.degrees(self.h.yaw)
+
+    def test_turns_are_measured_and_parking_does_not_drift(self):
+        self.assertEqual(self.h.status(0), "no data")
+        self.feed(0.5)
+        self.assertEqual(self.h.status(self.now), "keep the robot still")
+        self.feed(1)
+        self.feed(3, 90, driving=True)           # left; the ESP32's clock wraps around here
+        self.assertAlmostEqual(self.degrees(), 270, delta=2)
+        self.feed(1, -90, driving=True)
+        self.assertAlmostEqual(self.degrees(), 180, delta=2)
+        before = self.degrees()
+        self.feed(600)
+        self.assertAlmostEqual(self.degrees(), before, delta=1)
+        self.feed(1, 60)                         # turned by hand
+        self.assertTrue(self.h.turning(self.now))
+        self.assertAlmostEqual(self.degrees(), before + 60, delta=2)
+
+    def test_slow_steady_turn_is_not_taken_for_an_offset(self):
+        self.feed(1.5)
+        self.feed(9, 10)
+        self.assertAlmostEqual(self.degrees(), 90, delta=2)
+
+    def test_lost_and_damaged_lines(self):
+        self.feed(1.5)
+        self.feed(3, 60, driving=True, keep=lambda i: i % 10 < 7)
+        self.assertAlmostEqual(self.degrees(), 180, delta=3)
+        for bad in (b"I 1 2 3", b"I 100 0 0 16384 0 0 0 1", b"I a b c d e f g h", b"I "):
+            self.assertFalse(self.h.read(bad, False, self.now))
+
+    def test_restart_of_the_esp32_does_not_jump(self):
+        self.feed(1.5)
+        self.feed(1, 90, driving=True)
+        before = self.degrees()
+        self.ms = 0
+        self.feed(0.01, 90, driving=True)
+        self.assertAlmostEqual(self.degrees(), before, delta=0.1)
+        self.assertEqual(self.h.status(self.now + 1), "no data")
+        self.assertFalse(self.h.turning(self.now + 1))
+
+    def test_shaking_is_not_standing_still(self):
+        self.feed(5, noise=5)
+        self.assertEqual(self.h.status(self.now), "keep the robot still")
+
+
+@unittest.skipUnless(importlib.util.find_spec("serial"), "needs python3-serial")
+class Usb(unittest.TestCase):
+    def test_reads_turns_and_keeps_commanding(self):
+        robot, turns = ready(), []
+        robot.link_at = -1e9
+        ours, port = pty.openpty()
+        tty.setraw(port)
+        threading.Thread(target=wall_e.serial_loop, daemon=True,
+                         args=(robot, os.ttyname(port), lambda: turns.append(1))).start()
+        got, start = b"", time.monotonic()
+        with contextlib.redirect_stdout(io.StringIO()):
+            for i in range(200):
+                v = (0, 0, 16384, 0, 0, 0)
+                os.write(ours, b"I %d %d %d %d %d %d %d %d\r\n" % (i * 10, *v, (i * 10 + sum(v)) & 255))
+                if i % 10 == 0:
+                    os.write(ours, b"ok 0 0\r\n")
+                time.sleep(0.01)
+                if select.select([ours], [], [], 0)[0]:
+                    got += os.read(ours, 4096)
+        seconds, now = time.monotonic() - start, time.monotonic()
+        self.assertAlmostEqual(got.count(b"D 0 0\n"), seconds * 10, delta=4)
+        self.assertGreaterEqual(got.count(b"G\n"), 3)
+        self.assertEqual(robot.heading.status(now), 0.0)
+        self.assertLess(now - robot.link_at, 0.5)
+        self.assertGreater(len(turns), 50)
+
+
 class Web(unittest.TestCase):
     def setUp(self):
-        self.robot = ready()
+        self.robot, self.camera = ready(), wall_e.Camera()
         now = time.monotonic()
         self.robot.on_link("ok", now + 60)
         self.robot.scan_at = now + 60
-        self.server = wall_e.make_server(self.robot, 0, "127.0.0.1")
+        self.server = wall_e.make_server(self.robot, 0, "127.0.0.1", camera=self.camera)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def tearDown(self):
@@ -205,6 +305,21 @@ class Web(unittest.TestCase):
         self.assertEqual(self.call("/stop", {}, "0000"), 200)
         self.assertEqual(self.robot.mode, "manual")
 
+    def test_camera(self):
+        self.assertFalse(self.camera.wanted(time.monotonic()))
+        self.assertEqual(self.call("/camera/0", pin="0000"), 403)
+        self.assertFalse(self.camera.wanted(time.monotonic()))
+        self.assertEqual(self.call("/camera/0"), 503)  # nothing comes
+        self.assertTrue(self.camera.wanted(time.monotonic()))
+        threading.Timer(0.3, self.camera.put, [b"first"]).start()
+        self.assertEqual(self.call("/camera/0"), 200)  # waits for it
+        self.assertEqual(self.call("/camera/1"), 503)  # and never repeats one
+        self.camera.put(b"second")
+        self.camera.put(b"third")
+        self.assertEqual(self.camera.get(1), (3, b"third"))
+        for path in ("/camera/", "/camera/x", "/camera/-1"):
+            self.assertEqual(self.call(path), 503, path)
+
     def test_bad_input(self):
         for path, body in (("/drive", {"l": 999, "r": 0}), ("/drive", {"l": 1}), ("/drive", [1]),
                            ("/front", {"deg": "nan"}), ("/speed", {"v": None})):
@@ -213,8 +328,9 @@ class Web(unittest.TestCase):
 
 
 def serve():
-    sim, robot = Sim(), ready(None)
-    threading.Thread(target=wall_e.make_server(robot, 8099, "127.0.0.1").serve_forever, daemon=True).start()
+    sim, robot, camera = Sim(), ready(None), wall_e.Camera()
+    pictures = [open(name, "rb").read() for name in sys.argv[2:]]  # optional JPEG files for the camera
+    threading.Thread(target=wall_e.make_server(robot, 8099, "127.0.0.1", camera=camera).serve_forever, daemon=True).start()
     print("http://localhost:8099  PIN 1234", flush=True)
     n = 0
     while True:
@@ -231,6 +347,9 @@ def serve():
                     grid[(cy + 10) * w + cx + 10] = v
             robot.map = {"w": w, "h": h, "res": 0.05, "ox": -0.5, "oy": -0.5, "d": base64.b64encode(grid).decode()}
             robot.map_id += 1
+        robot.heading.yaw, robot.heading.offset, robot.heading.at = sim.yaw, (0, 0, 0), now
+        if pictures:
+            camera.put(pictures[n % len(pictures)])
         n += 1
         time.sleep(0.1)
 

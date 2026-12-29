@@ -12,6 +12,7 @@ struct FakeWire {
   int sda = 6, hz = 0, wiredSda = 6, maxHz = 100000;  // wiredSda: the pin the boards' SDA is really on
   void begin(int pin, int, int speed) { sda = pin; hz = speed; }
   void end() { hz = 0; }
+  void setTimeOut(int) {}
   bool reaches(int a) { return hz > 0 && hz <= maxHz && sda == wiredSda && boards.count(a); }
   void beginTransmission(int a) { addr = a; buf.clear(); }
   void write(int v) { if (v < 0 || v > 255) abort(); buf.push_back(v); }

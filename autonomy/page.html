@@ -8,6 +8,10 @@ body{margin:0;height:100dvh;display:flex;background:#16181b;color:#eee;font:16px
      user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #view{flex:1;min-width:0;min-height:0;position:relative}
 canvas{position:absolute;inset:0;width:100%;height:100%}
+#cam{position:absolute;top:10px;left:10px;width:min(38%,340px);padding:0;border-radius:10px;overflow:hidden;background:#000c;
+     font-size:14px;color:#a9b0b8}
+#cam img{display:block;width:100%}#cam span{display:block;padding:14px}#cam.big{inset:0;width:100%;height:100%;border-radius:0;background:#000}
+#cam.big img{height:100%;object-fit:contain}[hidden]{display:none!important}
 #panel{width:290px;padding:14px;background:#22262b;display:flex;flex-direction:column;gap:12px;overflow:auto}
 #note{min-height:44px;font-weight:600}#note.bad{color:#ff9d8a}
 button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px;background:#3a4048;color:#eee;cursor:pointer}
@@ -20,7 +24,8 @@ button:disabled{opacity:.4;cursor:default}
 #pin{font:inherit;width:100%;padding:8px;margin:6px 0}input[type=range]{width:100%}small{color:#a9b0b8}
 @media(max-width:700px){body{flex-direction:column}#panel{width:auto;max-height:62dvh}}
 </style></head><body>
-<div id="view"><canvas id="c"></canvas></div>
+<div id="view"><canvas id="c"></canvas>
+  <button id="cam" aria-label="Camera. Tap to enlarge or shrink" hidden><img id="pic" alt="Live camera picture" hidden><span id="nopic">Waiting for the camera...</span></button></div>
 <div id="panel">
   <div id="note" role="status">Connecting...</div>
   <form id="pinbox" hidden><label>PIN, shown when WALL-E starts on the Pi <input id="pin" inputmode="numeric" autocomplete="off"></label> <button>Connect</button></form>
@@ -33,8 +38,10 @@ button:disabled{opacity:.4;cursor:default}
   </div>
   <label>Speed <span id="v">100</span><input id="s" type="range" min="80" max="100" value="100"></label>
   <button id="front">Set front</button>
+  <button id="camon" aria-pressed="true">Hide camera</button>
   <small id="info"></small>
   <small>White: walls. Red: lidar now. Yellow: robot's front and stop zone. Rings: 1 m.
+    Tap the camera picture to enlarge it.
     Speed is limited to 100 to protect the motor driver. The lidar can't see low objects, stairs or behind the robot.</small>
 </div>
 <script>
@@ -70,7 +77,22 @@ function show(){
   $('man').setAttribute('aria-pressed',!auto);$('auto').setAttribute('aria-pressed',!!auto);
   $('pad').querySelectorAll('button').forEach(b=>b.disabled=!st||auto);
   $('front').textContent=picking?'Cancel':'Set front';
-  if(st)$('info').textContent=`Free ahead: ${st.ahead.toFixed(2)} m. Motors: ${st.out[0]} / ${st.out[1]}`}
+  if(st)$('info').textContent=`Free ahead: ${st.ahead.toFixed(2)} m. Motors: ${st.out[0]} / ${st.out[1]}.${turned(st.heading)}`}
+const turned=h=>h===undefined?'':typeof h==='number'?` Turned: ${h.toFixed(0)}\u00b0.`:` Turn sensor: ${h}.`;
+let camOn=localStorage.cam!=='off',picId=0,picUrl='';
+const sleep=t=>new Promise(r=>setTimeout(r,t));
+function picture(blob){
+  const old=picUrl;$('pic').hidden=!blob;$('nopic').hidden=!!blob;if(!blob)return;
+  picUrl=URL.createObjectURL(blob);$('pic').src=picUrl;if(old)URL.revokeObjectURL(old)}
+async function camLoop(){
+  for(;;){
+    $('cam').hidden=!camOn||!st;$('camon').textContent=camOn?'Hide camera':'Show camera';
+    if(!camOn||!st||document.hidden){await sleep(300);continue}
+    try{
+      const r=await fetch('/camera/'+picId,{headers:{'X-Pin':pin},signal:AbortSignal.timeout(4000)});
+      if(!r.ok)throw Error();
+      const b=await r.blob();picId=r.headers.get('Picture');picture(b)
+    }catch(e){picture(null);$('nopic').textContent='No camera picture';await sleep(1000)}}}
 async function loop(){
   try{st=await api('/state');if(st.mode!=='auto')mine=false;if(mine)await api('/alive',{id:me});
     if(st.map_id!==mapId)await loadMap(st.map_id)}catch(e){st=null}
@@ -86,11 +108,13 @@ $('auto').onclick=async()=>{release();try{await api('/speed',{v:+$('s').value});
 $('s').oninput=e=>$('v').textContent=e.target.value;
 $('s').onchange=e=>api('/speed',{v:+e.target.value}).catch(()=>{});
 $('pinbox').onsubmit=e=>{e.preventDefault();pin=localStorage.pin=$('pin').value.trim()};
-$('front').onclick=()=>{picking=!picking;show()};
+$('front').onclick=()=>{picking=!picking;$('cam').classList.remove('big');show()};
+$('cam').onclick=()=>$('cam').classList.toggle('big');
+$('camon').onclick=()=>{camOn=!camOn;localStorage.cam=camOn?'on':'off';$('cam').hidden=!camOn};
 c.onclick=async e=>{if(!picking||!st)return;picking=false;const b=c.getBoundingClientRect(),
   a=Math.atan2(b.top+b.height/2-e.clientY,e.clientX-b.left-b.width/2)-st.pose[2];
   try{await api('/front',{deg:a*180/Math.PI})}catch(er){say(er.message)}};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){release();if(mine)halt()}});
 document.oncontextmenu=e=>e.preventDefault();
-loop();
+loop();camLoop();
 </script></body></html>

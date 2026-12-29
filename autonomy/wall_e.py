@@ -2,6 +2,7 @@
 """WALL-E driver: manual and autonomous driving with a live map at http://<pi-ip>:8080.
 
 Lidar scan + SLAM map in (ROS 2), "D <left> <right>" motor commands out (USB to the ESP32).
+The ESP32's MPU6050 tells SLAM how far the robot turned; lidar matching finds the rest.
 Robot and the web server hold no ROS code, so test_wall_e.py can run them in a simulated room.
 """
 import base64
@@ -23,6 +24,7 @@ DEFAULTS = {
     "stop_dist": 0.50,    # m from the lidar: closer than this ahead means turn on the spot
     "slow_dist": 1.00,    # m: closer than this ahead means slow down and steer away
     "resume_dist": 0.80,  # m of free space ahead needed to stop turning
+    "camera": {},         # extra camera_ros settings for the launch file, such as {"orientation": 180}
 }
 MANUAL_TIMEOUT = 0.5  # s without a held button
 SCAN_TIMEOUT = 0.5    # s without a lidar scan
@@ -53,6 +55,98 @@ def save_config(cfg, path=CONFIG):
     os.replace(tmp, path)
 
 
+class Heading:
+    """How far the robot has turned, from the MPU6050 on the ESP32.
+
+    Whenever the robot stands still, the gyro's own offset is measured again, and gravity shows
+    which way is up. So the board may be mounted at any angle.
+    """
+    STILL = 1.0        # s of standing still per measurement
+    MAX_NOISE = 1.0    # deg/s: more than this is moving
+    MAX_OFFSET = 40.0  # deg/s: more than this is no offset
+    MAX_CHANGE = 2.0   # deg/s: a bigger jump of the offset is a slow turn, not drift
+
+    def __init__(self):
+        self.yaw, self.rate = 0.0, 0.0  # rad since the start, left is positive; deg/s
+        self.at = -1e9
+        self.offset = self.up = None    # None until measured
+        self.ms, self.still = None, []
+
+    def read(self, line, driving, now):
+        """Takes one "I ..." line from the ESP32. False if it is damaged."""
+        try:
+            ms, *v, check = map(int, line.split()[1:])
+        except ValueError:
+            return False
+        if len(v) != 6 or (ms + sum(v)) & 255 != check:
+            return False
+        self.add(ms, [a / 16384 for a in v[:3]], [g / 65.5 for g in v[3:]], driving, now)
+        return True
+
+    def add(self, ms, acc, gyro, driving, now):
+        """acc in g, gyro in deg/s, ms from the ESP32's clock."""
+        dt = None if self.ms is None else ((ms - self.ms) & 0xFFFFFFFF) / 1000
+        self.ms, self.at = ms, now
+        if dt is None or not 0 < dt < 0.5:  # first reading, a long gap or the ESP32 restarted
+            self.rate, self.still = 0.0, []
+            return
+        self.still = [] if driving else self.still + [(dt, acc, gyro)]
+        if sum(s[0] for s in self.still) >= self.STILL:
+            self.measure()
+            self.still = []
+        if self.offset is None:
+            return
+        rate = sum((g - o) * u for g, o, u in zip(gyro, self.offset, self.up))
+        if not driving and abs(rate) < 0.5:
+            rate = 0.0  # parked: no drift
+        self.yaw += math.radians((rate + self.rate) / 2 * dt)
+        self.rate = rate
+
+    def measure(self):
+        n = len(self.still)
+        acc = [sum(s[1][i] for s in self.still) / n for i in range(3)]
+        gyro = [sum(s[2][i] for s in self.still) / n for i in range(3)]
+        noise = max(math.sqrt(sum((s[2][i] - gyro[i]) ** 2 for s in self.still) / n) for i in range(3))
+        g = math.hypot(*acc)
+        if n < 20 or noise > self.MAX_NOISE or not 0.8 < g < 1.2 or max(map(abs, gyro)) > self.MAX_OFFSET:
+            return
+        if self.offset and max(abs(a - b) for a, b in zip(gyro, self.offset)) > self.MAX_CHANGE:
+            return
+        self.offset, self.up = gyro, [a / g for a in acc]
+
+    def turning(self, now):
+        return abs(self.rate) > 3 and now - self.at < 0.5
+
+    def status(self, now):
+        """Degrees turned, or why there are none."""
+        if now - self.at > 0.5:
+            return "no data"
+        return "keep the robot still" if self.offset is None else round(math.degrees(self.yaw), 1)
+
+
+class Camera:
+    """The newest JPEG picture. Pages ask for one at a time, so a slow connection skips pictures."""
+
+    def __init__(self):
+        self.new = threading.Condition()
+        self.jpeg, self.id, self.asked_at = b"", 0, -1e9
+
+    def put(self, jpeg):
+        with self.new:
+            self.jpeg, self.id = jpeg, self.id + 1
+            self.new.notify_all()
+
+    def wanted(self, now):
+        return now - self.asked_at < 5
+
+    def get(self, after, wait=2.0):
+        """(id, jpeg) of the next picture after that id, or None when none came."""
+        with self.new:
+            self.asked_at = time.monotonic()
+            if self.new.wait_for(lambda: self.id != after, wait) and self.jpeg:
+                return self.id, self.jpeg
+
+
 class Robot:
     """Decides the track speeds. All times are time.monotonic() seconds."""
 
@@ -68,6 +162,7 @@ class Robot:
         self.turn, self.turn_at = 0, 0.0    # 1 = left, -1 = right, 0 = not turning
         self.out, self.ahead = (0, 0), 0.0
         self.pose, self.map, self.map_id = (0.0, 0.0, 0.0), None, 0
+        self.heading = Heading()
 
     # inputs
     def on_scan(self, beams, now):
@@ -183,10 +278,11 @@ class Robot:
             return {"mode": self.mode, "note": self.note, "problem": self.problem(now), "out": self.out,
                     "ahead": round(self.ahead, 2), "front": self.cfg["front_deg"], "speed": self.speed,
                     "half": self.cfg["half_width"], "stop": self.cfg["stop_dist"],
-                    "pts": pts, "pose": self.pose, "map_id": self.map_id}
+                    "pts": pts, "pose": self.pose, "map_id": self.map_id,
+                    "heading": self.heading.status(now)}
 
 
-def make_server(robot, port=8080, host="0.0.0.0", page="page.html"):
+def make_server(robot, port=8080, host="0.0.0.0", page="page.html", camera=None):
     with open(os.path.join(HERE, page), "rb") as f:
         page = f.read()
 
@@ -196,13 +292,15 @@ def make_server(robot, port=8080, host="0.0.0.0", page="page.html"):
         def log_message(self, *a):
             pass
 
-        def reply(self, code, body, kind="application/json"):
+        def reply(self, code, body, kind="application/json", **headers):
             body = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Frame-Options", "DENY")
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -222,6 +320,12 @@ def make_server(robot, port=8080, host="0.0.0.0", page="page.html"):
                 return self.reply(200, robot.snapshot(time.monotonic()))
             if self.path == "/map":
                 return self.reply(200, robot.map)
+            if self.path.startswith("/camera/"):  # the id of the last picture the page has
+                after = self.path[len("/camera/"):]
+                got = camera.get(int(after)) if camera and after.isdecimal() and len(after) < 10 else None
+                if got:
+                    return self.reply(200, got[1], "image/jpeg", Picture=str(got[0]))
+                return self.reply(503, {"error": "No camera picture"})
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):
@@ -266,28 +370,40 @@ def make_server(robot, port=8080, host="0.0.0.0", page="page.html"):
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serial_loop(robot, port):
-    """Send the track speeds 10 times a second; reopen the port when the cable comes back."""
+def serial_loop(robot, port, on_turn=lambda: None):
+    """Send the track speeds 10 times a second and read the MPU6050; reopen the port when the
+    cable comes back. on_turn is called after new MPU6050 readings."""
     import serial
     while True:
         try:
-            link = serial.Serial(None, 115200, timeout=0, write_timeout=0.2)
+            link = serial.Serial(None, 115200, timeout=0.02, write_timeout=0.2)
             link.dtr = link.rts = False  # these lines reset the ESP32 on some boards
             link.port = port
             link.open()
-            buf, last = b"", None
+            buf, last, out, send_at, ask_at = b"", None, (0, 0), 0, 0
             while True:
-                out = robot.tick(time.monotonic())
-                link.write(b"D %d %d\n" % out)
-                time.sleep(0.1)
-                buf = (buf + link.read(256))[-256:]
+                now = time.monotonic()
+                if now >= send_at:
+                    send_at = now + 0.1
+                    out = robot.tick(now)
+                    link.write(b"D %d %d\n" % out)
+                if now >= ask_at:  # keeps the MPU6050 readings coming
+                    ask_at = now + 0.5
+                    link.write(b"G\n")
+                buf = (buf + link.read(max(1, link.in_waiting)))[-4096:]
                 *lines, buf = buf.split(b"\n")
+                now, turned = time.monotonic(), False
                 for line in lines:
+                    if line.startswith(b"I "):
+                        turned = robot.heading.read(line, any(out), now) or turned
+                        continue
                     if line.startswith((b"ok", b"W")):
-                        robot.on_link(line.strip().decode(errors="replace"), time.monotonic())
+                        robot.on_link(line.strip().decode(errors="replace"), now)
                     if (out, line) != last:  # log what was sent and how the ESP32 answered
                         last = out, line
                         print(f"motors {out[0]} {out[1]}: ESP32 says {line.strip()!r}", flush=True)
+                if turned:
+                    on_turn()
         except (OSError, termios.error) as e:  # serial.SerialException is an OSError
             print(f"ESP32 link on {port}: {e}; retrying", flush=True)
             robot.stop("Stopped: ESP32 USB link lost")
@@ -296,15 +412,16 @@ def serial_loop(robot, port):
 
 def main():
     import rclpy
+    from geometry_msgs.msg import TransformStamped
     from nav_msgs.msg import OccupancyGrid
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-    from sensor_msgs.msg import LaserScan
-    from tf2_ros import Buffer, TransformException, TransformListener
+    from sensor_msgs.msg import CompressedImage, LaserScan
+    from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
     rclpy.init()
     node = Node("wall_e")
-    robot = Robot(load_config(), save_config)
+    robot, camera = Robot(load_config(), save_config), Camera()
     slam_scan = node.create_publisher(LaserScan, "scan_slam", qos_profile_sensor_data)
     moved_at, scans = [time.monotonic()], [0]
 
@@ -315,14 +432,14 @@ def main():
                        for i, r in enumerate(m.ranges)], now)
         # SLAM adds every scan to its graph, so feed it only while moving (and to start the map).
         scans[0] += 1
-        if any(robot.out):
+        if any(robot.out) or robot.heading.turning(now):  # also when turned by hand
             moved_at[0] = now
         if scans[0] < 50 or now - moved_at[0] < 2:
             slam_scan.publish(m)
 
     def on_map(m):
         i = m.info
-        data = base64.b64encode(bytes(v & 255 for v in m.data)).decode()  # 255 = unknown
+        data = base64.b64encode(m.data.tobytes()).decode()  # 255 = unknown
         with robot.lock:
             robot.map = {"w": i.width, "h": i.height, "res": i.resolution,
                          "ox": i.origin.position.x, "oy": i.origin.position.y, "d": data}
@@ -340,13 +457,44 @@ def main():
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         robot.pose = (t.translation.x, t.translation.y, yaw)
 
+    # SLAM starts its search from this: the turn from the MPU6050, and no movement, which the lidar
+    # matching has to find. Without the MPU6050 the last heading stays, so SLAM works as before.
+    turn_out, turn_lock, turn_at = TransformBroadcaster(node), threading.Lock(), [-1e9]
+
+    def send_turn():
+        with turn_lock:
+            t = TransformStamped()
+            t.header.stamp = node.get_clock().now().to_msg()
+            t.header.frame_id, t.child_frame_id = "odom", "base_footprint"
+            t.transform.rotation.z = math.sin(robot.heading.yaw / 2)
+            t.transform.rotation.w = math.cos(robot.heading.yaw / 2)
+            turn_out.sendTransform(t)
+            turn_at[0] = time.monotonic()
+
+    def send_turn_if_quiet():
+        if time.monotonic() - turn_at[0] > 0.04:
+            send_turn()
+
+    pictures = [None]
+
+    def camera_on_off():  # the camera node only makes JPEGs while someone listens
+        wanted = camera.wanted(time.monotonic())
+        if wanted and pictures[0] is None:
+            pictures[0] = node.create_subscription(CompressedImage, "camera/image_raw/compressed",
+                                                   lambda m: camera.put(bytes(m.data)), qos_profile_sensor_data)
+        elif not wanted and pictures[0] is not None:
+            node.destroy_subscription(pictures[0])
+            pictures[0] = None
+
+    node.create_timer(0.05, send_turn_if_quiet)
+    node.create_timer(0.2, camera_on_off)
     node.create_subscription(LaserScan, "scan_filtered", on_scan, qos_profile_sensor_data)
     node.create_subscription(OccupancyGrid, "map", on_map,
                              QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
     node.create_timer(0.1, on_pose)
     port = os.environ.get("WALLE_ESP_PORT", "/dev/ttyACM0")
-    threading.Thread(target=serial_loop, args=(robot, port), daemon=True).start()
-    threading.Thread(target=make_server(robot).serve_forever, daemon=True).start()
+    threading.Thread(target=serial_loop, args=(robot, port, send_turn), daemon=True).start()
+    threading.Thread(target=make_server(robot, camera=camera).serve_forever, daemon=True).start()
     print(f"Web page on port 8080, PIN {robot.cfg['pin']}", flush=True)
     rclpy.spin(node)
 

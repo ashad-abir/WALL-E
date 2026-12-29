@@ -1,10 +1,12 @@
-# Lidar + scan mask + SLAM + driver and web page. Uses scan_mask.py and params.yaml from ~/slam_test.
+# Lidar + scan mask + SLAM + camera + driver and web page. Uses scan_mask.py and params.yaml from ~/slam_test.
+# The camera needs camera_setup.sh once; everything else also works without a camera.
 # Ports can be forced with WALLE_LIDAR_PORT and WALLE_ESP_PORT.
+import json
 import os
 import tempfile
 
 import yaml
-from ament_index_python.packages import get_package_share_directory as share
+from ament_index_python.packages import PackageNotFoundError, get_package_share_directory as share
 from launch import LaunchDescription
 from launch.actions import EmitEvent, ExecuteProcess, IncludeLaunchDescription, RegisterEventHandler
 from launch.event_handlers import OnProcessExit
@@ -38,12 +40,29 @@ def find_ports():
 def slam_params():
     with open(f'{SLAM_TEST}/params.yaml') as f:
         params = yaml.safe_load(f)
-    # Match 5 scans a second: with no wheel odometry the robot may turn at most 20 deg between matches.
+    # Match 5 scans a second: with no wheel odometry the lidar has to find every movement, and without
+    # the MPU6050 the robot may turn at most 20 deg between matches.
     params['slam_toolbox']['ros__parameters'].update(
-        scan_topic='/scan_slam', minimum_time_interval=0.2, map_update_interval=2.0)
+        scan_topic='/scan_slam', minimum_time_interval=0.2, map_update_interval=1.0)
     with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
         yaml.safe_dump(params, f)
     return f.name
+
+
+def camera():
+    try:
+        share('camera_ros')
+    except PackageNotFoundError:
+        print('camera_ros is not installed: no camera. Run camera_setup.sh')
+        return []
+    settings = {'width': 640, 'height': 480, 'jpeg_quality': 80, 'FrameDurationLimits': [66666, 66666]}  # 15 a second
+    try:
+        with open(f'{HERE}/config.json') as f:
+            settings.update(json.load(f).get('camera') or {})
+    except FileNotFoundError:
+        pass
+    return [Node(package='camera_ros', executable='camera_node', name='camera', output='screen',
+                 parameters=[settings])]
 
 
 def generate_launch_description():
@@ -57,11 +76,10 @@ def generate_launch_description():
         ExecuteProcess(cmd=['python3', f'{SLAM_TEST}/scan_mask.py'], output='screen'),
         Node(package='tf2_ros', executable='static_transform_publisher',
              arguments=['--frame-id', 'base_footprint', '--child-frame-id', 'laser']),
-        Node(package='tf2_ros', executable='static_transform_publisher',
-             arguments=['--frame-id', 'odom', '--child-frame-id', 'base_footprint']),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(share('slam_toolbox') + '/launch/online_async_launch.py'),
             launch_arguments={'use_sim_time': 'false', 'slam_params_file': slam_params()}.items()),
-        driver,
+        *camera(),
+        driver,  # also sends odom -> base_footprint, from the MPU6050
         RegisterEventHandler(OnProcessExit(target_action=driver, on_exit=[EmitEvent(event=Shutdown())])),
     ])

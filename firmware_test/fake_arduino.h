@@ -17,6 +17,8 @@ struct HWCDC {
   std::string in, out;
   void begin() {}
   void setTxTimeoutMs(int) {}
+  int room = 256;
+  int availableForWrite() { return room; }
   int available() { return in.size(); }
   int read() { char c = in[0]; in.erase(0, 1); return c; }
   template <class... A> void printf(const char *f, A... a) { char b[200]; snprintf(b, 200, f, a...); out += b; }
