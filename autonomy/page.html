@@ -47,11 +47,16 @@ button:disabled{opacity:.4;cursor:default}
 <script>
 const $=i=>document.getElementById(i),c=$('c'),x=c.getContext('2d'),me=Math.random().toString(36).slice(2),R=5;
 let pin=localStorage.pin||'',st=null,img=null,mi=null,mapId=0,picking=false,mine=false,held=null,timer=null,msg='',msgT=0;
-async function api(path,body){
-  const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Pin':pin},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(2500)});
+async function api(path,body,wait=2500){
+  const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Pin':pin},body:body&&JSON.stringify(body),signal:AbortSignal.timeout(wait),
+    priority:path==='/drive'?'high':'auto'});
   $('pinbox').hidden=r.status!==403;
   const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 function say(t){msg=t;msgT=Date.now()+4000}
+// WALL-E's clock as seen from this page, so that WALL-E can tell how old a drive command is.
+// The reply that came back fastest says it best.
+let clock=[],lastT=0,lag=0,mapBusy=false;
+const wallTime=()=>lastT=Math.max(lastT+1,performance.now()+Math.max(...clock));
 async function loadMap(id){
   const m=await api('/map');if(!m)return;
   const d=atob(m.d),im=x.createImageData(m.w,m.h);
@@ -75,9 +80,10 @@ function show(){
   $('note').textContent=picking?'Tap the map at a point straight ahead of the robot':Date.now()<msgT?msg:!st?'Not connected to WALL-E':auto?st.note:bad?bad:st.front===null?"Manual. Set the robot's front before using Autonomous":'Manual. '+st.note;
   $('note').className=!st||bad||Date.now()<msgT?'bad':'';
   $('man').setAttribute('aria-pressed',!auto);$('auto').setAttribute('aria-pressed',!!auto);
+  if(!st||auto)release();
   $('pad').querySelectorAll('button').forEach(b=>b.disabled=!st||auto);
   $('front').textContent=picking?'Cancel':'Set front';
-  if(st)$('info').textContent=`Free ahead: ${st.ahead.toFixed(2)} m. Motors: ${st.out[0]} / ${st.out[1]}.${turned(st.heading)}`}
+  if(st)$('info').textContent=`Free ahead: ${st.ahead.toFixed(2)} m. Motors: ${st.out[0]} / ${st.out[1]}.${turned(st.heading)} Delay: ${lag.toFixed(0)} ms.`}
 const turned=h=>h===undefined?'':typeof h==='number'?` Turned: ${h.toFixed(0)}\u00b0.`:` Turn sensor: ${h}.`;
 let camOn=localStorage.cam!=='off',picId=0,picUrl='';
 const sleep=t=>new Promise(r=>setTimeout(r,t));
@@ -89,22 +95,38 @@ async function camLoop(){
     $('cam').hidden=!camOn||!st;$('camon').textContent=camOn?'Hide camera':'Show camera';
     if(!camOn||!st||document.hidden){await sleep(300);continue}
     try{
-      const r=await fetch('/camera/'+picId,{headers:{'X-Pin':pin},signal:AbortSignal.timeout(4000)});
+      const r=await fetch('/camera/'+picId,{headers:{'X-Pin':pin},signal:AbortSignal.timeout(4000),priority:'low'});
       if(!r.ok)throw Error();
-      const b=await r.blob();picId=r.headers.get('Picture');picture(b)
+      const b=await r.blob();picId=r.headers.get('Picture');picture(b);
+      await sleep(Math.min(2000,Math.max(0,lag-250)*(held?6:3))) // on a slow connection the video gives way
     }catch(e){picture(null);$('nopic').textContent='No camera picture';await sleep(1000)}}}
 async function loop(){
-  try{st=await api('/state');if(st.mode!=='auto')mine=false;if(mine)await api('/alive',{id:me});
-    if(st.map_id!==mapId)await loadMap(st.map_id)}catch(e){st=null}
+  const t0=performance.now();
+  try{st=await api('/state');const t1=performance.now();lag+=(t1-t0-lag)*.3;clock=[...clock.slice(-59),st.t-t1];
+    if(st.mode!=='auto')mine=false;if(mine)await api('/alive',{id:me});
+    if(st.map_id!==mapId&&!mapBusy){mapBusy=true;loadMap(st.map_id).catch(()=>{}).finally(()=>mapBusy=false)}
+  }catch(e){st=null;clock=[];lastT=0}
   show();draw();setTimeout(loop,150)}
-function halt(){release();picking=false;mine=false;fetch('/stop',{method:'POST'}).catch(()=>say('STOP did not reach WALL-E'))}
-function push(b){const s=+$('s').value;api('/drive',{l:b?b.dataset.l*s:0,r:b?b.dataset.r*s:0}).catch(()=>{})}
+let halts=0,flying=0;
+async function halt(){
+  release();picking=false;mine=false;const n=++halts;
+  for(let i=0;i<5&&n===halts;i++){ // again until it arrives, unless a button was pressed since
+    try{await fetch('/stop',{method:'POST',signal:AbortSignal.timeout(1000),priority:'high'});return}catch(e){say('STOP did not reach WALL-E yet')}}}
+function push(b){
+  if(!clock.length||b&&flying>1)return; // two at a time: more would only queue up behind each other
+  const s=+$('s').value;flying++;
+  api('/drive',{l:b?b.dataset.l*s:0,r:b?b.dataset.r*s:0,t:wallTime()},1000)
+    .catch(e=>{if(b)say(e.name==='Error'?e.message:'Slow connection: a command did not reach WALL-E')}).finally(()=>flying--)}
 function release(){if(!held)return;clearInterval(timer);held.classList.remove('on');held=null;push(null)}
 $('pad').querySelectorAll('button').forEach(b=>{
-  b.onpointerdown=e=>{e.preventDefault();release();held=b;b.classList.add('on');push(b);timer=setInterval(()=>push(b),150)};
+  b.onpointerdown=e=>{e.preventDefault();release();halts++;held=b;b.classList.add('on');push(b);timer=setInterval(()=>push(b),150)};
   b.onpointerup=b.onpointerleave=b.onpointercancel=()=>{if(held===b)release()}});
 $('stop').onpointerdown=halt;$('stop').onclick=halt;$('man').onclick=halt;
-$('auto').onclick=async()=>{release();try{await api('/speed',{v:+$('s').value});await api('/auto',{id:me});mine=true}catch(e){say(e.message)}};
+$('auto').onclick=async()=>{
+  release();const n=++halts;
+  try{await api('/speed',{v:+$('s').value});if(n!==halts||!clock.length)return;
+    await api('/auto',{id:me,t:wallTime()});if(n===halts)mine=true;else halt() // STOP was pressed meanwhile
+  }catch(e){if(n===halts)say(e.message)}};
 $('s').oninput=e=>$('v').textContent=e.target.value;
 $('s').onchange=e=>api('/speed',{v:+e.target.value}).catch(()=>{});
 $('pinbox').onsubmit=e=>{e.preventDefault();pin=localStorage.pin=$('pin').value.trim()};

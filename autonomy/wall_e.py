@@ -8,11 +8,13 @@ Robot and the web server hold no ROS code, so test_wall_e.py can run them in a s
 import base64
 import bisect
 import collections
+import gzip
 import hmac
 import json
 import math
 import os
 import secrets
+import sys
 import termios
 import threading
 import time
@@ -29,12 +31,18 @@ DEFAULTS = {
     "camera": {},         # extra camera_ros settings for the launch file, such as {"orientation": 180}
 }
 MANUAL_TIMEOUT = 0.5  # s without a held button
+MAX_AGE = 0.5         # s: a drive command that took longer to arrive is ignored
 SCAN_TIMEOUT = 0.5    # s without a lidar scan
 PAGE_TIMEOUT = 3.0    # s without the page that started autonomous mode
 LINK_TIMEOUT = 1.0    # s without an answer from the ESP32
 STUCK_TIME = 15.0     # s of turning without finding a way out
 MAX_PWM = 100         # the ESP32 sketch caps speed here too (MAX_SPEED), to protect the motor driver
 SLOW_PWM = 70         # near obstacles; leaves the outer track room to speed up when steering
+
+
+def log(text):
+    now = time.time()
+    print(time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d} {text}", flush=True)
 
 
 def load_config(path=CONFIG):
@@ -194,6 +202,7 @@ class Robot:
         self.mode, self.note = "manual", "Ready"
         self.speed = MAX_PWM
         self.manual, self.manual_at = (0, 0), -1e9
+        self.sent_at = -1e9                 # when the newest drive command or STOP was sent
         self.scan, self.scan_at = [], -1e9  # [(lidar angle in rad, range or inf)]
         self.link_at = self.page_at = -1e9
         self.owner = None                   # id of the page that started autonomous mode
@@ -215,20 +224,33 @@ class Robot:
             elif line == "W":
                 self.note = "Ignored: the ESP32 Wi-Fi page has control"
 
-    def drive(self, left, right, now):
+    def drive(self, left, right, now, sent=None):
+        """False when the command is too old to act on. A slow network can deliver commands late, all at
+        once or in the wrong order, and none of them may move the robot after a newer one or a STOP."""
+        sent = now if sent is None else sent
         with self.lock:
-            if self.mode == "manual":
+            if abs(now - sent) > MAX_AGE:
+                log(f"ignored a drive command that took {now - sent:.1f} s")
+                return False
+            if self.mode == "manual" and sent >= self.sent_at:
+                self.sent_at = sent
                 self.manual, self.manual_at = (left, right), now
+            return True
 
-    def stop(self, note="Stopped"):
+    def stop(self, note="Stopped", now=None):
         with self.lock:
+            if now is not None:
+                self.sent_at = max(self.sent_at, now)
             self.mode, self.note, self.owner, self.turn = "manual", note, None, 0
             self.manual = (0, 0)
 
-    def start_auto(self, owner, now):
+    def start_auto(self, owner, now, sent=None):
         """Returns why autonomous mode can't start, or None when it did."""
+        sent = now if sent is None else sent
         with self.lock:
             problem = self.problem(now)
+            if not (abs(now - sent) <= MAX_AGE and sent >= self.sent_at):  # maybe STOP was pressed since
+                problem = "Slow connection: Autonomous did not start. Press it again"
             if self.cfg["front_deg"] is None:
                 problem = "Set the robot's front first"
             if problem:
@@ -252,8 +274,12 @@ class Robot:
     def tick(self, now):
         with self.lock:
             self.out = self._auto(now) if self.mode == "auto" else (0, 0)
-            if self.mode == "manual" and now - self.manual_at <= MANUAL_TIMEOUT:
-                self.out = self.manual
+            if self.mode == "manual" and any(self.manual):
+                if now - self.manual_at <= MANUAL_TIMEOUT:
+                    self.out = self.manual
+                else:
+                    self.manual, self.note = (0, 0), "Motors stopped: the connection is too slow"
+                    log(f"motors stopped: no drive command for {now - self.manual_at:.2f} s")
             return self.out
 
     def look(self):
@@ -316,7 +342,7 @@ class Robot:
             return {"mode": self.mode, "note": self.note, "problem": self.problem(now), "out": self.out,
                     "ahead": round(self.ahead, 2), "front": self.cfg["front_deg"], "speed": self.speed,
                     "half": self.cfg["half_width"], "stop": self.cfg["stop_dist"],
-                    "pts": pts, "pose": self.pose, "map_id": self.map_id,
+                    "t": round(now * 1000), "pts": pts, "pose": self.pose, "map_id": self.map_id,
                     "heading": self.heading.status(now)}
 
 
@@ -325,18 +351,26 @@ def make_server(robot, port=8080, host="0.0.0.0", page="page.html", camera=None)
         page = f.read()
 
     class Handler(BaseHTTPRequestHandler):
-        timeout = 5
+        # Connections stay open, because opening one for every request costs an extra round trip.
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 5  # s without a request before the connection is closed
 
         def log_message(self, *a):
             pass
 
         def reply(self, code, body, kind="application/json", **headers):
-            body = body if isinstance(body, bytes) else json.dumps(body).encode()
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+                if len(body) > 1000 and "gzip" in self.headers.get("Accept-Encoding", ""):
+                    body, headers["Content-Encoding"] = gzip.compress(body, 5), "gzip"
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Frame-Options", "DENY")
+            if self.close_connection:
+                self.send_header("Connection", "close")
             for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
@@ -368,23 +402,28 @@ def make_server(robot, port=8080, host="0.0.0.0", page="page.html", camera=None)
 
         def do_POST(self):
             now = time.monotonic()
-            if self.path == "/stop":  # anyone may stop the robot
-                robot.stop()
+            sent = lambda: float(q["t"]) / 1000 if "t" in q else None
+            if self.path == "/stop":  # anyone may stop the robot, and nothing comes before it
+                robot.stop(now=now)
+            size = self.headers.get("Content-Length", "0")
+            if not size.isdecimal() or len(size) > 3 or "Transfer-Encoding" in self.headers:
+                self.close_connection = True  # an unread body would be taken for the next request
+                return self.reply(400, {"error": "bad length"})
+            body = self.rfile.read(int(size))
+            if self.path == "/stop":
                 return self.reply(200, {})
             if not self.allowed():
                 return
             try:
-                size = int(self.headers.get("Content-Length", 0))
-                if not 0 < size < 1000:
-                    raise ValueError("bad length")
-                q = json.loads(self.rfile.read(size))
+                q = json.loads(body)
                 if self.path == "/drive":
                     left, right = int(q["l"]), int(q["r"])
                     if max(abs(left), abs(right)) > 255:
                         raise ValueError("speed out of range")
-                    robot.drive(left, right, now)
+                    if not robot.drive(left, right, now, sent()):
+                        return self.reply(409, {"error": "Slow connection: WALL-E ignored a late command"})
                 elif self.path == "/auto":
-                    problem = robot.start_auto(str(q["id"]), now)
+                    problem = robot.start_auto(str(q["id"]), now, sent())
                     if problem:
                         return self.reply(409, {"error": problem})
                 elif self.path == "/alive":
@@ -404,8 +443,14 @@ def make_server(robot, port=8080, host="0.0.0.0", page="page.html", camera=None)
                 return self.reply(400, {"error": str(e)})
             self.reply(200, {})
 
-    ThreadingHTTPServer.daemon_threads = True
-    return ThreadingHTTPServer((host, port), Handler)
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, request, client_address):
+            if not isinstance(sys.exc_info()[1], ConnectionError):  # a page that went away is no error
+                super().handle_error(request, client_address)
+
+    return Server((host, port), Handler)
 
 
 def serial_loop(robot, port, on_turn=lambda: None):
@@ -439,7 +484,7 @@ def serial_loop(robot, port, on_turn=lambda: None):
                         robot.on_link(line.strip().decode(errors="replace"), now)
                     if (out, line) != last:  # log what was sent and how the ESP32 answered
                         last = out, line
-                        print(f"motors {out[0]} {out[1]}: ESP32 says {line.strip()!r}", flush=True)
+                        log(f"motors {out[0]} {out[1]}: ESP32 says {line.strip()!r}")
                 if turned:
                     on_turn()
         except (OSError, termios.error) as e:  # serial.SerialException is an OSError
@@ -482,9 +527,11 @@ def main():
         i = m.info
         data = base64.b64encode(m.data.tobytes()).decode()  # 255 = unknown
         with robot.lock:
-            robot.map = {"w": i.width, "h": i.height, "res": i.resolution,
-                         "ox": i.origin.position.x, "oy": i.origin.position.y, "d": data}
-            robot.map_id += 1
+            new = {"w": i.width, "h": i.height, "res": i.resolution,
+                   "ox": i.origin.position.x, "oy": i.origin.position.y, "d": data}
+            if new != robot.map:  # pages only load it again when it changed
+                robot.map = new
+                robot.map_id += 1
 
     tf = Buffer()
     TransformListener(tf, node)

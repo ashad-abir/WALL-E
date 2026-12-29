@@ -138,6 +138,8 @@ Keep the robot still for the first few seconds, while the MPU6050 measures its o
 
 The camera picture is in the corner of the map. Tap it to enlarge it. The camera only sends pictures while a page shows them.
 
+The page works best with a fast connection between your device and the Pi. **Delay** at the bottom shows how long the Pi takes to answer. When it goes over 250 ms, the camera sends fewer pictures so that driving comes first. The Pi ignores drive commands that arrive more than half a second late. For bigger pictures on good Wi-Fi, add `"camera": {"width": 640, "height": 480, "jpeg_quality": 80}` to `~/wall_e/config.json`.
+
 To start everything in the background instead, so that it keeps running after you log out, copy `start_wall_e.sh` to the Pi's home folder and run `./start_wall_e.sh`. The PIN is in the log file it names. Stop it with `pkill -INT -f '[w]all_e.launch.py'`. A plain `kill` leaves parts of it running.
 
 Keep the terminal open while driving. To finish, press Ctrl+C, run `sudo poweroff`, and wait for the Pi to shut down before switching the robot off.

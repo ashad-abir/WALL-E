@@ -5,6 +5,8 @@ python3 test_wall_e.py          run the tests
 python3 test_wall_e.py --serve  open the web page on http://localhost:8099 with a simulated robot (PIN 1234)
 """
 import base64
+import gzip
+import http.client
 import contextlib
 import importlib.util
 import io
@@ -353,6 +355,54 @@ class Web(unittest.TestCase):
         self.assertEqual(self.camera.get(1), (3, b"third"))
         for path in ("/camera/", "/camera/x", "/camera/-1"):
             self.assertEqual(self.call(path), 503, path)
+
+    def test_late_and_reordered_commands(self):
+        robot, now = self.robot, time.monotonic() - 0.1
+        send = lambda left, sent: self.call("/drive", {"l": left, "r": left, "t": sent * 1000})
+        self.assertEqual(send(90, now), 200)
+        self.assertEqual(robot.tick(time.monotonic()), (90, 90))
+        self.assertEqual(send(0, now + 0.02), 200)            # released
+        self.assertEqual(send(90, now + 0.01), 200)           # an older one arrives after that
+        self.assertEqual(robot.tick(time.monotonic()), (0, 0))
+        self.assertEqual(send(90, now - 0.5), 409)            # too late to act on
+        self.assertEqual(robot.tick(time.monotonic()), (0, 0))
+        self.assertEqual(self.call("/drive", {"l": 90, "r": 90, "t": "nan"}), 200)
+        self.assertEqual(robot.tick(time.monotonic()), (0, 0))
+        sent = time.monotonic()
+        self.assertEqual(self.call("/stop", {}), 200)
+        self.assertEqual(send(90, sent), 200)                 # sent before STOP, arrives after it
+        self.assertEqual(robot.tick(time.monotonic()), (0, 0))
+        self.assertEqual(self.call("/auto", {"id": "a", "t": sent * 1000}), 409)
+        self.assertEqual(self.call("/auto", {"id": "a", "t": "nan"}), 409)
+        self.assertEqual(robot.mode, "manual")
+        self.assertEqual(send(90, time.monotonic()), 200)     # a new press works
+        self.assertEqual(robot.tick(time.monotonic()), (90, 90))
+        self.assertEqual(robot.tick(time.monotonic() + 0.6), (0, 0))
+
+    def test_one_connection_for_many_requests(self):
+        link = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+
+        def ask(method, path, body=None, pin="1234", **headers):
+            link.request(method, path, body, {"X-Pin": pin, **headers})
+            r = link.getresponse()
+            return r.status, r.read(), r.headers
+        self.assertEqual(ask("GET", "/state")[0], 200)
+        first = link.sock
+        self.assertEqual(ask("POST", "/drive", '{"l": 1, "r": 1}', "0000")[0], 403)
+        self.assertEqual(ask("POST", "/stop", '{"x": 1}', "")[0], 200)
+        self.assertEqual(ask("POST", "/stop")[0], 200)
+        self.assertEqual(ask("POST", "/drive", "no json")[0], 400)
+        self.robot.map = {"d": "A" * 60000}
+        status, body, headers = ask("GET", "/map", **{"Accept-Encoding": "gzip"})
+        self.assertEqual((status, headers["Content-Encoding"]), (200, "gzip"))
+        self.assertLess(len(body), 1000)
+        self.assertEqual(json.loads(gzip.decompress(body)), self.robot.map)
+        self.assertIs(link.sock, first)                       # still the same connection
+        self.robot.start_auto("a", time.monotonic())
+        self.assertEqual(ask("POST", "/stop", "x" * 5000)[0], 400)
+        self.assertEqual(self.robot.mode, "manual")           # stops whatever comes with it
+        self.assertIsNone(link.sock)                          # closed: the body was not read
+        link.close()
 
     def test_bad_input(self):
         for path, body in (("/drive", {"l": 999, "r": 0}), ("/drive", {"l": 1}), ("/drive", [1]),

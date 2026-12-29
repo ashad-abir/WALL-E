@@ -50,8 +50,8 @@ def slam_params():
     return f.name
 
 
-# Full view of each sensor: the sensor's own picture size, and the height of a picture 640 wide.
-CAMERAS = {'imx219': ('1640:1232', 480), 'ov5647': ('1296:972', 480), 'imx708': ('2304:1296', 360)}
+# Full view of each sensor: the sensor's own picture size, and the height of a picture 480 wide.
+CAMERAS = {'imx219': ('1640:1232', 360), 'ov5647': ('1296:972', 360), 'imx708': ('2304:1296', 270)}
 
 
 def camera(drivers='/sys/bus/i2c/drivers'):
@@ -66,7 +66,8 @@ def camera(drivers='/sys/bus/i2c/drivers'):
         print('The Pi found no camera. Try: camera_setup.sh check')
         return []
     mode, height = CAMERAS[found[0]]
-    settings = {'width': 640, 'height': height, 'sensor_mode': mode, 'jpeg_quality': 80,
+    # About 15 KB a picture. Bigger ones hold up the driving commands on slow Wi-Fi.
+    settings = {'width': 480, 'height': height, 'sensor_mode': mode, 'jpeg_quality': 50,
                 'FrameDurationLimits': [66666, 66666]}  # 15 pictures a second
     if found[0] == 'imx708':
         settings['AfMode'] = 2  # continuous autofocus; the others have a fixed lens
