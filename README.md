@@ -65,7 +65,7 @@ Wired like this, the INA226 measures the battery's voltage and the ESP32's curre
 | `sensor_test/` | ESP32 sketch that checks the INA226, PCA9685 and MPU6050 boards and prints live readings. Not yet tested on the real boards |
 | `led_test/` | Page and sketch that switch the ESP32's built-in LED, to test the USB link |
 | `firmware_test/` | Tests for the USB and sensor sketches that run on a computer |
-| `camera_setup.sh` | Builds the camera software on the Pi |
+| `camera_setup.sh` | Turns on the camera driver and builds the camera software on the Pi |
 | `flash_via_pi.sh` | Compiles a sketch on a laptop and uploads it to the ESP32 through the Pi |
 
 ## Setup
@@ -87,14 +87,16 @@ The user on the Pi must be in the `dialout` group to use the USB ports.
 
 ### Camera
 
-Connect the Raspberry Pi camera while the Pi is switched off. Copy `camera_setup.sh` to the Pi, run it once and restart the Pi. It builds the camera software, which takes a while:
+Connect the camera while the Pi is switched off. Copy `camera_setup.sh` to the Pi and run it. It turns on the camera driver and builds the camera software, which takes a while:
 
 ```bash
-./camera_setup.sh
+./camera_setup.sh          # WALL-E's camera has an IMX219 sensor. For others: ./camera_setup.sh ov5647 or imx708
 sudo reboot
 ```
 
-The settings are for Camera Module 3. If the picture is upside down, or for another camera, add settings to `~/wall_e/config.json` on the Pi and restart the launch file, for example `"camera": {"orientation": 180}` or `"camera": {"height": 480, "sensor_mode": "1640:1232"}`.
+The camera can be in either of the two sockets. After the restart, `./camera_setup.sh check` says whether the camera is found. `./camera_setup.sh undo` turns the driver off again. The original `config.txt` is kept as `config.txt.before-wall-e`.
+
+If the picture is upside down, add `"camera": {"orientation": 180}` to `~/wall_e/config.json` on the Pi and restart the launch file.
 
 ### Upload the ESP32 sketch
 

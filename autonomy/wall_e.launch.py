@@ -1,6 +1,7 @@
 # Lidar + scan mask + SLAM + camera + driver and web page. Uses scan_mask.py and params.yaml from ~/slam_test.
 # The camera needs camera_setup.sh once; everything else also works without a camera.
 # Ports can be forced with WALLE_LIDAR_PORT and WALLE_ESP_PORT.
+import glob
 import json
 import os
 import tempfile
@@ -49,15 +50,27 @@ def slam_params():
     return f.name
 
 
-def camera():
+# Full view of each sensor: the sensor's own picture size, and the height of a picture 640 wide.
+CAMERAS = {'imx219': ('1640:1232', 480), 'ov5647': ('1296:972', 480), 'imx708': ('2304:1296', 360)}
+
+
+def camera(drivers='/sys/bus/i2c/drivers'):
     """The camera node, as built by camera_setup.sh. If it stops, everything else goes on."""
     install = os.path.expanduser('~/camera_ws/install')
     if not os.path.exists(f'{install}/camera_ros/lib/camera_ros/camera_node'):
         print('No camera node in ~/camera_ws. For the camera, run camera_setup.sh once')
         return []
-    # The full view of Camera Module 3, 15 pictures a second, continuous autofocus (2).
-    settings = {'width': 640, 'height': 360, 'sensor_mode': '2304:1296', 'AfMode': 2,
-                'FrameDurationLimits': [66666, 66666], 'jpeg_quality': 80}
+    # A driver only keeps a device here when the sensor has answered.
+    found = [name for name in CAMERAS if glob.glob(f'{drivers}/{name}/*-00*')]
+    if not found:
+        print('The Pi found no camera. Try: camera_setup.sh check')
+        return []
+    mode, height = CAMERAS[found[0]]
+    settings = {'width': 640, 'height': height, 'sensor_mode': mode, 'jpeg_quality': 80,
+                'FrameDurationLimits': [66666, 66666]}  # 15 pictures a second
+    if found[0] == 'imx708':
+        settings['AfMode'] = 2  # continuous autofocus; the others have a fixed lens
+    print(f'Camera: {found[0]}')
     try:
         with open(f'{HERE}/config.json') as f:
             settings.update(json.load(f).get('camera') or {})
