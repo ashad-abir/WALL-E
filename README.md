@@ -111,7 +111,7 @@ pip3 install --user --break-system-packages ncnn
 
 After a restart of the launch file, the page has the button **Look for: sports ball**. While it is on, WALL-E looks for a ball, draws a box around it and says in which direction it is. A dashed box is a "maybe": something small or unclear that is worth a closer look. WALL-E does not drive to the object yet.
 
-Far objects are only a few pixels wide, so `detect.py` looks at the whole picture and also at full-size pieces across its middle. In a test with 263 balls in photos, it noticed 75 to 80% of the balls that were 18 to 40 pixels wide. By calculation, a ball of 20 cm is that size at about 7 to 15 m, but the real range has not been measured. Expect less in weak light or while moving.
+Far objects are only a few pixels wide, so `detect.py` looks at the whole picture and also at full-size pieces across its middle. In a test with 260 balls in photos, it noticed 75 to 80% of the balls that were 18 to 40 pixels wide. By calculation, a ball of 20 cm is that size at about 7 to 15 m, but the real range has not been measured. Expect less in weak light or while moving.
 
 Change the settings in `~/wall_e/config.json`, such as `"detect": {"object": "bottle"}`. The top of `detect.py` lists all of them, and `models/yolo26n/metadata.yaml` the 80 objects it knows. To try it on a photo and measure its speed:
 
