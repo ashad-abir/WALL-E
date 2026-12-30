@@ -431,7 +431,7 @@ class Web(unittest.TestCase):
 
 def serve():
     sim, robot, camera = Sim(), ready(None), wall_e.Camera()
-    robot.finder = wall_e.Finder("sports ball")
+    robot.finder = wall_e.Finder("bottle")
     pictures = [open(name, "rb").read() for name in sys.argv[2:]]  # optional JPEG files for the camera
     threading.Thread(target=wall_e.make_server(robot, 8099, "127.0.0.1", camera=camera).serve_forever, daemon=True).start()
     print("http://localhost:8099  PIN 1234", flush=True)

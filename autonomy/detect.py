@@ -18,10 +18,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = {
-    "object": "sports ball",  # one of the names in the model's metadata.yaml
+    "object": "bottle",       # one of the names in the model's metadata.yaml
     "model": "yolo26n",       # folder in models/
     "maybe": 0.15,            # score from which there might be an object
-    "sure": 0.5,              # score from which it is one, when seen in two of three looks
+    "sure": 0.4,              # score from which it is one, when seen in two of three looks
     "middle": 0.5,            # height of the horizon in the picture: 0 is the top, 1 the bottom
     "fov": 62.2,              # degrees the camera sees from left to right
     "threads": 3,             # of the Pi's 4 processor cores

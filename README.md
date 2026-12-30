@@ -109,11 +109,20 @@ This needs the camera and one more package on the Pi:
 pip3 install --user --break-system-packages ncnn
 ```
 
-After a restart of the launch file, the page has the button **Look for: sports ball**. While it is on, WALL-E looks for a ball, draws a box around it and says in which direction it is. A dashed box is a "maybe": something small or unclear that is worth a closer look. WALL-E does not drive to the object yet.
+After a restart of the launch file, the page has the button **Look for: bottle**. While it is on, WALL-E looks for a bottle, draws a box around it and says in which direction it is. A dashed box is a "maybe": something small or unclear that is worth a closer look. WALL-E does not drive to the object yet.
 
-Far objects are only a few pixels wide, so `detect.py` looks at the whole picture and also at full-size pieces across its middle. In a test with 260 balls in photos, it noticed 75 to 80% of the balls that were 18 to 40 pixels wide. By calculation, a ball of 20 cm is that size at about 7 to 15 m, but the real range has not been measured. Expect less in weak light or while moving.
+Far objects are only a few pixels wide, so `detect.py` looks at the whole picture and also at full-size pieces across its middle. The real range has not been measured. This is what it noticed in one look at photos, with the distance calculated for a bottle of 25 cm:
 
-Change the settings in `~/wall_e/config.json`, such as `"detect": {"object": "bottle"}`. The top of `detect.py` lists all of them, and `models/yolo26n/metadata.yaml` the 80 objects it knows. To try it on a photo and measure its speed:
+| Bottle's height in the picture | Distance | At least "maybe" | "Found" score |
+| --- | --- | --- | --- |
+| 27 to 40 pixels | 8.5 to 13 m | 26% | 6% |
+| 40 to 60 pixels | 6 to 8.5 m | 57% | 22% |
+| 60 to 100 pixels | 3.5 to 6 m | 72% | 42% |
+| Over 100 pixels | Under 3.5 m | 82% | 63% |
+
+A ball is easier: of the balls 18 to 40 pixels wide (20 cm at 7 to 15 m), it noticed 75 to 80%. Expect less in weak light or while moving. A model trained on photos of your own object should see it from further away.
+
+Change the settings in `~/wall_e/config.json`, such as `"detect": {"object": "sports ball"}`. The top of `detect.py` lists all of them, and `models/yolo26n/metadata.yaml` the 80 objects it knows. To try it on a photo and measure its speed:
 
 ```bash
 python3 ~/wall_e/detect.py photo.jpg

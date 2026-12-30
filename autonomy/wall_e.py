@@ -28,7 +28,7 @@ DEFAULTS = {
     "stop_dist": 0.50,    # m from the lidar: closer than this ahead means turn on the spot
     "slow_dist": 1.00,    # m: closer than this ahead means slow down and steer away
     "resume_dist": 0.80,  # m of free space ahead needed to stop turning
-    "detect": {},         # settings for finding an object, see detect.py, such as {"object": "bottle"}
+    "detect": {},         # settings for finding an object, see detect.py, such as {"object": "sports ball"}
     "camera": {},         # extra camera_ros settings for the launch file, such as {"orientation": 180}
 }
 MANUAL_TIMEOUT = 0.5  # s without a held button

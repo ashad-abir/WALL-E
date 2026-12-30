@@ -48,7 +48,7 @@ class Model(unittest.TestCase):
 
     def test_settings(self):
         self.assertEqual(self.settings('{"pin": "1"}'), detect.DEFAULTS)
-        self.assertEqual(self.settings('{"detect": {"object": "bottle"}}')["object"], "bottle")
+        self.assertEqual(self.settings('{"detect": {"object": "cup"}}')["object"], "cup")
         for wrong in ('{', '[]', '{"detect": 5}', '{"detect": {"object": "unicorn"}}', '{"detect": {"model": "x"}}',
                       '{"detect": {"maybe": 0.9}}', '{"detect": {"fov": "wide"}}', '{"detect": {"threads": 9}}'):
             with self.assertRaises(ValueError, msg=wrong):
@@ -65,7 +65,7 @@ class Model(unittest.TestCase):
         light = np.clip(1.1 - np.hypot(x - cx + 7, y - cy + 8) / (1.7 * r), 0.2, 1)[..., None]
         room = np.where((d < r)[..., None], np.array([30, 110, 245]) * light, room)
         jpeg = cv2.imencode(".jpg", room.astype(np.uint8))[1].tobytes()
-        boxes = detect.Detector({**detect.DEFAULTS, "threads": 1}).look(cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1))
+        boxes = detect.Detector({**detect.DEFAULTS, "object": "sports ball", "threads": 1}).look(cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1))
         self.assertTrue(boxes)
         _, left, top, right, bottom = boxes[0]
         self.assertAlmostEqual((left + right) / 2 * 1640, cx, delta=6)
