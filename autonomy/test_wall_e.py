@@ -368,8 +368,17 @@ class Web(unittest.TestCase):
         self.assertEqual(self.call("/find", {"on": 1}), 400)
         self.assertEqual(self.call("/find", {"on": True}), 200)
         self.assertEqual(find()["state"], "starting")
-        finder.put({"state": "maybe", "boxes": []}, time.monotonic())
+        good = {"state": "maybe", "angle": 5.0, "boxes": [[0.3, 0.1, 0.1, 0.2, 0.2]]}
+        finder.put(json.dumps(good), time.monotonic())
         self.assertEqual(find()["state"], "maybe")
+        with contextlib.redirect_stdout(io.StringIO()):
+            for wrong in ("{", "[1]", "5", "null", "{}", json.dumps({**good, "boxes": []}),
+                          json.dumps({**good, "angle": None}), json.dumps({**good, "state": "x"})):
+                finder.put(wrong, time.monotonic())
+                self.assertEqual(self.call("/state"), 200, wrong)
+                self.assertEqual(find()["angle"], 5.0, wrong)
+        finder.put('{"state": "nothing", "angle": null, "boxes": []}', time.monotonic())
+        self.assertEqual(find()["state"], "nothing")
         self.assertEqual(finder.status(time.monotonic() + 6)["state"], "no answer")
         self.assertEqual(self.call("/find", {"on": False}), 200)
         self.assertEqual(find(), {"name": "ball", "on": False})
@@ -454,8 +463,8 @@ def serve():
         if pictures:
             camera.put(pictures[n % len(pictures)])
         x = 0.5 + 0.4 * math.sin(n / 20)  # a pretend object that moves through the picture
-        robot.finder.put({"state": "found" if x > 0.5 else "maybe", "angle": round(math.degrees(math.atan(1.2 * (0.5 - x))), 1),
-                          "boxes": [[0.8 if x > 0.5 else 0.3, x - 0.03, 0.5, x + 0.03, 0.58]]}, now)
+        robot.finder.put(json.dumps({"state": "found" if x > 0.5 else "maybe", "angle": round(math.degrees(math.atan(1.2 * (0.5 - x))), 1),
+                          "boxes": [[0.8 if x > 0.5 else 0.3, x - 0.03, 0.5, x + 0.03, 0.58]]}), now)
         n += 1
         time.sleep(0.1)
 

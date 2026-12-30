@@ -206,7 +206,17 @@ class Finder:
         if on != self.on:
             self.on, self.seen, self.at = on, None, now
 
-    def put(self, seen, now):
+    def put(self, text, now):
+        """Takes a message from detect.py. A wrong one is ignored: it must never stop the driving."""
+        try:
+            seen = json.loads(text)
+            if seen["state"] != "nothing":
+                box = [float(v) for v in seen["boxes"][0]]
+                if seen["state"] not in ("maybe", "found") or len(box) != 5 or not math.isfinite(seen["angle"]):
+                    raise ValueError("unknown contents")
+        except (ValueError, KeyError, TypeError, IndexError) as e:
+            log(f"ignored a wrong message from detect.py: {e!r}")
+            return
         self.seen, self.at = seen, now
 
     def status(self, now):
@@ -610,7 +620,7 @@ def main():
             node.destroy_subscription(listening.pop(topic))
 
     def on_seen(m):
-        robot.finder.put(json.loads(m.data), time.monotonic())
+        robot.finder.put(m.data, time.monotonic())
 
     def camera_on_off():  # JPEGs are only made, and objects only looked for, while someone listens
         listen(camera.wanted(time.monotonic()), CompressedImage, pictures,
