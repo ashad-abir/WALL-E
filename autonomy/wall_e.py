@@ -28,12 +28,14 @@ DEFAULTS = {
     "stop_dist": 0.50,    # m from the lidar: closer than this ahead means turn on the spot
     "slow_dist": 1.00,    # m: closer than this ahead means slow down and steer away
     "resume_dist": 0.80,  # m of free space ahead needed to stop turning
+    "detect": {},         # settings for finding an object, see detect.py, such as {"object": "bottle"}
     "camera": {},         # extra camera_ros settings for the launch file, such as {"orientation": 180}
 }
 MANUAL_TIMEOUT = 0.5  # s without a held button
 MAX_AGE = 0.5         # s: a drive command that took longer to arrive is ignored
 SCAN_TIMEOUT = 0.5    # s without a lidar scan
 PAGE_TIMEOUT = 3.0    # s without the page that started autonomous mode
+LOOK_TIMEOUT = 5.0    # s without an answer from detect.py
 LINK_TIMEOUT = 1.0    # s without an answer from the ESP32
 STUCK_TIME = 15.0     # s of turning without finding a way out
 MAX_PWM = 100         # the ESP32 sketch caps speed here too (MAX_SPEED), to protect the motor driver
@@ -193,6 +195,28 @@ class Camera:
                 return self.id, self.jpeg
 
 
+class Finder:
+    """The object that detect.py looks for, and what it saw last. It only looks while this is on."""
+
+    def __init__(self, name):
+        self.name, self.on = name, False
+        self.seen, self.at = None, -1e9
+
+    def switch(self, on, now):
+        if on != self.on:
+            self.on, self.seen, self.at = on, None, now
+
+    def put(self, seen, now):
+        self.seen, self.at = seen, now
+
+    def status(self, now):
+        if not self.on:
+            return {"name": self.name, "on": False}
+        if now - self.at > LOOK_TIMEOUT:
+            return {"name": self.name, "on": True, "state": "no answer"}
+        return {"name": self.name, "on": True, **(self.seen or {"state": "starting"})}
+
+
 class Robot:
     """Decides the track speeds. All times are time.monotonic() seconds."""
 
@@ -210,6 +234,7 @@ class Robot:
         self.out, self.ahead = (0, 0), 0.0
         self.pose, self.map, self.map_id = (0.0, 0.0, 0.0), None, 0
         self.heading = Heading()
+        self.finder = None                  # a Finder when detect.py runs
 
     # inputs
     def on_scan(self, beams, now):
@@ -344,7 +369,8 @@ class Robot:
                     "ahead": round(self.ahead, 2), "front": self.cfg["front_deg"], "speed": self.speed,
                     "half": self.cfg["half_width"], "stop": self.cfg["stop_dist"],
                     "t": round(now * 1000), "pts": pts, "pose": self.pose, "map_id": self.map_id,
-                    "heading": self.heading.status(now)}
+                    "heading": self.heading.status(now),
+                    "find": self.finder and self.finder.status(now)}
 
 
 def make_server(robot, port=8080, host="0.0.0.0", page="page.html", camera=None):
@@ -433,6 +459,10 @@ def make_server(robot, port=8080, host="0.0.0.0", page="page.html", camera=None)
                             robot.page_at = now
                 elif self.path == "/speed":
                     robot.speed = max(80, min(MAX_PWM, int(q["v"])))
+                elif self.path == "/find":
+                    if not robot.finder or not isinstance(q["on"], bool):
+                        raise ValueError("can't look for objects")
+                    robot.finder.switch(q["on"], now)
                 elif self.path == "/front":
                     deg = float(q["deg"])
                     if not math.isfinite(deg):
@@ -501,6 +531,7 @@ def main():
     from rclpy.node import Node
     from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
     from sensor_msgs.msg import CompressedImage, LaserScan
+    from std_msgs.msg import String
     from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
     rclpy.init()
@@ -565,16 +596,26 @@ def main():
         if time.monotonic() - turn_at[0] > 0.04:
             send_turn()
 
-    pictures = [None]
+    # With detect.py the camera sends big pictures, and detect.py makes the small ones for the page.
+    name = os.environ.get("WALLE_FIND")
+    if name:
+        robot.finder = Finder(name)
+    pictures = "camera/small/compressed" if name else "camera/image_raw/compressed"
+    listening = {}
 
-    def camera_on_off():  # the camera node only makes JPEGs while someone listens
-        wanted = camera.wanted(time.monotonic())
-        if wanted and pictures[0] is None:
-            pictures[0] = node.create_subscription(CompressedImage, "camera/image_raw/compressed",
-                                                   lambda m: camera.put(bytes(m.data)), qos_profile_sensor_data)
-        elif not wanted and pictures[0] is not None:
-            node.destroy_subscription(pictures[0])
-            pictures[0] = None
+    def listen(wanted, kind, topic, act, qos):
+        if wanted and topic not in listening:
+            listening[topic] = node.create_subscription(kind, topic, act, qos)
+        elif not wanted and topic in listening:
+            node.destroy_subscription(listening.pop(topic))
+
+    def on_seen(m):
+        robot.finder.put(json.loads(m.data), time.monotonic())
+
+    def camera_on_off():  # JPEGs are only made, and objects only looked for, while someone listens
+        listen(camera.wanted(time.monotonic()), CompressedImage, pictures,
+               lambda m: camera.put(bytes(m.data)), qos_profile_sensor_data)
+        listen(robot.finder and robot.finder.on, String, "detections", on_seen, 1)
 
     node.create_timer(0.05, send_turn_if_quiet)
     node.create_timer(0.2, camera_on_off)

@@ -13,6 +13,7 @@ A small tracked robot that builds a live map with a lidar and is driven from a w
 | Autonomous mode (explores and avoids obstacles by itself) | Yes, first runs on 26 December 2026 |
 | Turning measured by the MPU6050 for the map | Works while parked and moved by hand, not yet while driving |
 | Live camera on the web page | Sends 15 pictures a second, not yet checked in a browser |
+| Finding an object with the camera | Not yet, only with photos and a simulated camera |
 
 ## Hardware
 
@@ -58,7 +59,8 @@ Wired like this, the INA226 measures the battery's voltage and the ESP32's curre
 
 | Path | Contents |
 | --- | --- |
-| `autonomy/` | Driving program, web page, ROS 2 launch file and simulator tests. `motor_test.py` is a motor-only page that needs no lidar or ROS |
+| `autonomy/` | Driving program, web page, ROS 2 launch file and simulator tests. `detect.py` finds an object in the camera picture. `motor_test.py` is a motor-only page that needs no lidar or ROS |
+| `autonomy/models/` | What `detect.py` uses to recognise objects. `yolo26n` is YOLO26 nano by [Ultralytics](https://github.com/ultralytics/ultralytics), under the AGPL-3.0 license |
 | `slam_test/` | Lidar mask (hides the robot's own parts from the lidar) and SLAM settings, both used by the launch file. `slam_test.launch.py` and `live_view.py` are an older map-only viewer that needs no ESP32 |
 | `wall_e_crawler_usb/` | ESP32 sketch for driving from the Pi. This is the one to use for the map and autonomous mode |
 | `wall_e_crawler_wifi/` | ESP32 sketch with its own Wi-Fi control page, which works without the Pi. It has no speed cap or ramp |
@@ -99,6 +101,26 @@ The camera can be in either of the two sockets. After the restart, `./camera_set
 
 If the picture is upside down, add `"camera": {"orientation": 180}` to `~/wall_e/config.json` on the Pi and restart the launch file.
 
+### Finding an object
+
+This needs the camera and one more package on the Pi:
+
+```bash
+pip3 install --user --break-system-packages ncnn
+```
+
+After a restart of the launch file, the page has the button **Look for: sports ball**. While it is on, WALL-E looks for a ball, draws a box around it and says in which direction it is. A dashed box is a "maybe": something small or unclear that is worth a closer look. WALL-E does not drive to the object yet.
+
+Far objects are only a few pixels wide, so `detect.py` looks at the whole picture and also at full-size pieces across its middle. In a test with 263 balls in photos, it noticed 75 to 80% of the balls that were 18 to 40 pixels wide. By calculation, a ball of 20 cm is that size at about 7 to 15 m, but the real range has not been measured. Expect less in weak light or while moving.
+
+Change the settings in `~/wall_e/config.json`, such as `"detect": {"object": "bottle"}`. The top of `detect.py` lists all of them, and `models/yolo26n/metadata.yaml` the 80 objects it knows. To try it on a photo and measure its speed:
+
+```bash
+python3 ~/wall_e/detect.py photo.jpg
+```
+
+`export_model.py` prepares a model that you trained yourself.
+
 ### Upload the ESP32 sketch
 
 Use the Arduino IDE with the `esp32` boards package (version 3.x) and the board **ESP32C6 Dev Module**, and upload `wall_e_crawler_usb`.
@@ -138,7 +160,7 @@ Keep the robot still for the first few seconds, while the MPU6050 measures its o
 
 The camera picture is in the corner of the map. Tap it to enlarge it. The camera only sends pictures while a page shows them.
 
-The page works best with a fast connection between your device and the Pi. **Delay** at the bottom shows how long the Pi takes to answer. When it goes over 250 ms, the camera sends fewer pictures so that driving comes first. The Pi ignores drive commands that arrive more than half a second late. For bigger pictures on good Wi-Fi, add `"camera": {"width": 640, "height": 480, "jpeg_quality": 80}` to `~/wall_e/config.json`.
+The page works best with a fast connection between your device and the Pi. **Delay** at the bottom shows how long the Pi takes to answer. When it goes over 250 ms, the camera sends fewer pictures so that driving comes first. The Pi ignores drive commands that arrive more than half a second late. For bigger pictures on good Wi-Fi (only without `ncnn`, because looking for objects needs its own picture size), add `"camera": {"width": 640, "height": 480, "jpeg_quality": 80}` to `~/wall_e/config.json`.
 
 To start everything in the background instead, so that it keeps running after you log out, copy `start_wall_e.sh` to the Pi's home folder and run `./start_wall_e.sh`. The PIN is in the log file it names. Stop it with `pkill -INT -f '[w]all_e.launch.py'`. A plain `kill` leaves parts of it running.
 
@@ -165,6 +187,7 @@ None of these need the robot. Run them from this folder:
 ```bash
 (cd autonomy && python3 test_wall_e.py)            # driving logic in a simulated room
 (cd autonomy && python3 test_wall_e.py --serve)    # try the page with a simulated robot: http://localhost:8099, PIN 1234
+(cd autonomy && python3 test_detect.py)            # finding objects; needs ncnn and OpenCV for all tests
 (cd firmware_test && g++ -std=c++17 -Isensor_stubs -Istubs test.cpp -o /tmp/t && /tmp/t)
 (cd firmware_test && g++ -std=c++17 -Isensor_stubs -Istubs test_sensors.cpp -o /tmp/ts && /tmp/ts)
 (cd led_test && python3 test_led.py)               # needs python3-serial
