@@ -11,7 +11,9 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 #cam{position:absolute;top:10px;left:10px;width:min(38%,340px);padding:0;border-radius:10px;overflow:hidden;background:#000c;
      font-size:14px;color:#a9b0b8}
 #cam img{display:block;width:100%}#cam span{display:block;padding:14px}#cam.big{inset:0;width:100%;height:100%;border-radius:0;background:#000}
-#cam.big img{height:100%;object-fit:contain}[hidden]{display:none!important}
+#cam.big img{height:100%;object-fit:contain}
+#boxes{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}#boxes rect{fill:none;stroke:#ffd75e;stroke-width:3;vector-effect:non-scaling-stroke}
+#boxes .maybe{stroke-dasharray:6 5}#found{min-height:44px}[hidden]{display:none!important}
 #panel{width:290px;padding:14px;background:#22262b;display:flex;flex-direction:column;gap:12px;overflow:auto}
 #note{min-height:44px;font-weight:600}#note.bad{color:#ff9d8a}
 button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px;background:#3a4048;color:#eee;cursor:pointer}
@@ -25,7 +27,7 @@ button:disabled{opacity:.4;cursor:default}
 @media(max-width:700px){body{flex-direction:column}#panel{width:auto;max-height:62dvh}}
 </style></head><body>
 <div id="view"><canvas id="c"></canvas>
-  <button id="cam" aria-label="Camera. Tap to enlarge or shrink" hidden><img id="pic" alt="Live camera picture" hidden><span id="nopic">Waiting for the camera...</span></button></div>
+  <button id="cam" aria-label="Camera. Tap to enlarge or shrink" hidden><img id="pic" alt="Live camera picture" hidden><svg id="boxes" aria-hidden="true"></svg><span id="nopic">Waiting for the camera...</span></button></div>
 <div id="panel">
   <div id="note" role="status">Connecting...</div>
   <form id="pinbox" hidden><label>PIN, shown when WALL-E starts on the Pi <input id="pin" inputmode="numeric" autocomplete="off"></label> <button>Connect</button></form>
@@ -39,6 +41,8 @@ button:disabled{opacity:.4;cursor:default}
   <label>Speed <span id="v">100</span><input id="s" type="range" min="80" max="100" value="100"></label>
   <button id="front">Set front</button>
   <button id="camon" aria-pressed="true">Hide camera</button>
+  <button id="find" aria-pressed="false" hidden>Find object</button>
+  <div id="found" role="status" hidden></div>
   <small id="info"></small>
   <small>White: walls. Red: lidar now. Yellow: robot's front and stop zone. Rings: 1 m.
     Tap the camera picture to enlarge it.
@@ -84,6 +88,20 @@ function show(){
   $('pad').querySelectorAll('button').forEach(b=>b.disabled=!st||auto);
   $('front').textContent=picking?'Cancel':'Set front';
   if(st)$('info').textContent=`Free ahead: ${st.ahead.toFixed(2)} m. Motors: ${st.out[0]} / ${st.out[1]}.${turned(st.heading)} Delay: ${lag.toFixed(0)} ms.`}
+// Boxes and words for what the camera found. The boxes are a moment older than the picture.
+function showFind(){
+  const f=st&&st.find,on=f&&f.on,boxes=on&&f.boxes||[],i=$('pic');
+  $('find').hidden=!f;$('found').hidden=!on;$('boxes').innerHTML='';
+  if(f){$('find').textContent=(on?'Stop looking for: ':'Look for: ')+f.name;$('find').setAttribute('aria-pressed',!!on)}
+  if(!on)return;
+  const a=f.angle,where=()=>`${Math.round(boxes[0][0]*100)}% sure, `+(Math.abs(a)<3?'straight ahead':`${Math.abs(a).toFixed(0)}\u00b0 to the ${a>0?'left':'right'}`);
+  $('found').textContent=f.state==='found'?`Found: ${f.name}, ${where()}`:f.state==='maybe'?`Maybe a ${f.name}: ${where()}`:
+    f.state==='nothing'?`No ${f.name} in view`:f.state==='starting'?'Starting to look...':'No answer from the object finder';
+  if(i.hidden||!i.naturalWidth)return;
+  const w=i.naturalWidth,h=i.naturalHeight;$('boxes').setAttribute('viewBox',`0 0 ${w} ${h}`); // scales like the picture
+  boxes.forEach(([p,l,t,r,b],n)=>{const e=document.createElementNS('http://www.w3.org/2000/svg','rect');
+    e.setAttribute('x',l*w);e.setAttribute('y',t*h);e.setAttribute('width',(r-l)*w);e.setAttribute('height',(b-t)*h);
+    if(n||f.state!=='found')e.setAttribute('class','maybe');$('boxes').append(e)})}
 const turned=h=>h===undefined?'':typeof h==='number'?` Turned: ${h.toFixed(0)}\u00b0.`:` Turn sensor: ${h}.`;
 let camOn=localStorage.cam!=='off',picId=0,picUrl='';
 const sleep=t=>new Promise(r=>setTimeout(r,t));
@@ -106,7 +124,7 @@ async function loop(){
     if(st.mode!=='auto')mine=false;if(mine)await api('/alive',{id:me});
     if(st.map_id!==mapId&&!mapBusy){mapBusy=true;loadMap(st.map_id).catch(()=>{}).finally(()=>mapBusy=false)}
   }catch(e){st=null;clock=[];lastT=0}
-  show();draw();setTimeout(loop,150)}
+  show();showFind();draw();setTimeout(loop,150)}
 let halts=0,flying=0;
 async function halt(){
   release();picking=false;mine=false;const n=++halts;
@@ -133,6 +151,7 @@ $('pinbox').onsubmit=e=>{e.preventDefault();pin=localStorage.pin=$('pin').value.
 $('front').onclick=()=>{picking=!picking;$('cam').classList.remove('big');show()};
 $('cam').onclick=()=>$('cam').classList.toggle('big');
 $('camon').onclick=()=>{camOn=!camOn;localStorage.cam=camOn?'on':'off';$('cam').hidden=!camOn};
+$('find').onclick=()=>api('/find',{on:!(st&&st.find&&st.find.on)}).catch(e=>say(e.message));
 c.onclick=async e=>{if(!picking||!st)return;picking=false;const b=c.getBoundingClientRect(),
   a=Math.atan2(b.top+b.height/2-e.clientY,e.clientX-b.left-b.width/2)-st.pose[2];
   try{await api('/front',{deg:a*180/Math.PI})}catch(er){say(er.message)}};

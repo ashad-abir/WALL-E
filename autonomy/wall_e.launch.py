@@ -1,9 +1,10 @@
-# Lidar + scan mask + SLAM + camera + driver and web page. Uses scan_mask.py and params.yaml from ~/slam_test.
+# Lidar + scan mask + SLAM + camera + object detection + driver and web page. Uses scan_mask.py and params.yaml from ~/slam_test.
 # The camera needs camera_setup.sh once; everything else also works without a camera.
 # Ports can be forced with WALLE_LIDAR_PORT and WALLE_ESP_PORT.
 import glob
 import json
 import os
+import sys
 import tempfile
 
 import yaml
@@ -17,6 +18,9 @@ from launch_ros.actions import Node
 from serial.tools.list_ports import comports
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import detect  # noqa: E402
+
 SLAM_TEST = os.path.expanduser('~/slam_test')
 
 
@@ -55,20 +59,30 @@ CAMERAS = {'imx219': ('1640:1232', 360), 'ov5647': ('1296:972', 360), 'imx708': 
 
 
 def camera(drivers='/sys/bus/i2c/drivers'):
-    """The camera node, as built by camera_setup.sh. If it stops, everything else goes on."""
+    """The camera node, as built by camera_setup.sh, and the object to look for (None: don't).
+    If the camera stops, everything else goes on."""
     install = os.path.expanduser('~/camera_ws/install')
     if not os.path.exists(f'{install}/camera_ros/lib/camera_ros/camera_node'):
         print('No camera node in ~/camera_ws. For the camera, run camera_setup.sh once')
-        return []
+        return [], None
     # A driver only keeps a device here when the sensor has answered.
     found = [name for name in CAMERAS if glob.glob(f'{drivers}/{name}/*-00*')]
     if not found:
         print('The Pi found no camera. Try: camera_setup.sh check')
-        return []
+        return [], None
     mode, height = CAMERAS[found[0]]
+    try:
+        find = detect.settings()['object']
+    except ValueError as e:
+        print(f'Not looking for objects: {e}')
+        find = None
     # About 15 KB a picture. Bigger ones hold up the driving commands on slow Wi-Fi.
     settings = {'width': 480, 'height': height, 'sensor_mode': mode, 'jpeg_quality': 50,
                 'FrameDurationLimits': [66666, 66666]}  # 15 pictures a second
+    if find:  # the full picture, to see far. detect.py makes the small ones for the page
+        width, height = map(int, mode.split(':'))
+        settings.update(width=width, height=height, jpeg_quality=85,
+                        FrameDurationLimits=[100000, 100000])  # 10 a second: big ones are a lot of work
     if found[0] == 'imx708':
         settings['AfMode'] = 2  # continuous autofocus; the others have a fixed lens
     print(f'Camera: {found[0]}')
@@ -81,15 +95,20 @@ def camera(drivers='/sys/bus/i2c/drivers'):
         print(f'Ignored the camera settings in config.json, which has a mistake: {e}')
     with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
         yaml.safe_dump({'camera': {'ros__parameters': settings}}, f)
-    return [ExecuteProcess(output='screen', cmd=['bash', '-c', (
+    nodes = [ExecuteProcess(output='screen', cmd=['bash', '-c', (
         f'source {install}/setup.bash && exec {install}/camera_ros/lib/camera_ros/camera_node '
         f'--ros-args -r __node:=camera --params-file {f.name}')])]
+    if find:
+        nodes.append(ExecuteProcess(cmd=['python3', f'{HERE}/detect.py'], output='screen',
+                                    respawn=True, respawn_delay=3.0))
+    return nodes, find
 
 
 def generate_launch_description():
     lidar, esp = find_ports()
+    camera_nodes, find = camera()
     driver = ExecuteProcess(cmd=['python3', f'{HERE}/wall_e.py'], output='screen',
-                            additional_env={'WALLE_ESP_PORT': esp})
+                            additional_env={'WALLE_ESP_PORT': esp, 'WALLE_FIND': find or ''})
     return LaunchDescription([
         Node(package='rplidar_ros', executable='rplidar_composition', output='screen',
              parameters=[{'serial_port': lidar, 'serial_baudrate': 115200,
@@ -100,7 +119,7 @@ def generate_launch_description():
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(share('slam_toolbox') + '/launch/online_async_launch.py'),
             launch_arguments={'use_sim_time': 'false', 'slam_params_file': slam_params()}.items()),
-        *camera(),
+        *camera_nodes,
         driver,  # also sends odom -> base_footprint, from the MPU6050
         RegisterEventHandler(OnProcessExit(target_action=driver, on_exit=[EmitEvent(event=Shutdown())])),
     ])

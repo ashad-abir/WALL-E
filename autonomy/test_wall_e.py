@@ -358,6 +358,31 @@ class Web(unittest.TestCase):
         for path in ("/camera/", "/camera/x", "/camera/-1"):
             self.assertEqual(self.call(path), 503, path)
 
+    def test_find_object(self):
+        find = lambda: self.robot.snapshot(time.monotonic())["find"]
+        self.assertIsNone(find())                             # detect.py doesn't run
+        self.assertEqual(self.call("/find", {"on": True}), 400)
+        self.robot.finder = finder = wall_e.Finder("ball")
+        self.assertEqual(find(), {"name": "ball", "on": False})
+        self.assertEqual(self.call("/find", {"on": True}, "0000"), 403)
+        self.assertEqual(self.call("/find", {"on": 1}), 400)
+        self.assertEqual(self.call("/find", {"on": True}), 200)
+        self.assertEqual(find()["state"], "starting")
+        good = {"state": "maybe", "angle": 5.0, "boxes": [[0.3, 0.1, 0.1, 0.2, 0.2]]}
+        finder.put(json.dumps(good), time.monotonic())
+        self.assertEqual(find()["state"], "maybe")
+        with contextlib.redirect_stdout(io.StringIO()):
+            for wrong in ("{", "[1]", "5", "null", "{}", json.dumps({**good, "boxes": []}),
+                          json.dumps({**good, "angle": None}), json.dumps({**good, "state": "x"})):
+                finder.put(wrong, time.monotonic())
+                self.assertEqual(self.call("/state"), 200, wrong)
+                self.assertEqual(find()["angle"], 5.0, wrong)
+        finder.put('{"state": "nothing", "angle": null, "boxes": []}', time.monotonic())
+        self.assertEqual(find()["state"], "nothing")
+        self.assertEqual(finder.status(time.monotonic() + 6)["state"], "no answer")
+        self.assertEqual(self.call("/find", {"on": False}), 200)
+        self.assertEqual(find(), {"name": "ball", "on": False})
+
     def test_late_and_reordered_commands(self):
         robot, now = self.robot, time.monotonic() - 0.1
         send = lambda left, sent: self.call("/drive", {"l": left, "r": left, "t": sent * 1000})
@@ -415,6 +440,7 @@ class Web(unittest.TestCase):
 
 def serve():
     sim, robot, camera = Sim(), ready(None), wall_e.Camera()
+    robot.finder = wall_e.Finder("bottle")
     pictures = [open(name, "rb").read() for name in sys.argv[2:]]  # optional JPEG files for the camera
     threading.Thread(target=wall_e.make_server(robot, 8099, "127.0.0.1", camera=camera).serve_forever, daemon=True).start()
     print("http://localhost:8099  PIN 1234", flush=True)
@@ -436,6 +462,9 @@ def serve():
         robot.heading.yaw, robot.heading.offset, robot.heading.at = sim.yaw, (0, 0, 0), now
         if pictures:
             camera.put(pictures[n % len(pictures)])
+        x = 0.5 + 0.4 * math.sin(n / 20)  # a pretend object that moves through the picture
+        robot.finder.put(json.dumps({"state": "found" if x > 0.5 else "maybe", "angle": round(math.degrees(math.atan(1.2 * (0.5 - x))), 1),
+                          "boxes": [[0.8 if x > 0.5 else 0.3, x - 0.03, 0.5, x + 0.03, 0.58]]}), now)
         n += 1
         time.sleep(0.1)
 
