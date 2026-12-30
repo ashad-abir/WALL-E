@@ -24,6 +24,14 @@ class Plan(unittest.TestCase):
         self.assertEqual(len(detect.pieces(640, 480, 640, 480)), 1)
         self.assertEqual(detect.pieces(1640, 1232, 640, 480, middle=1)[1][1], 752)  # stays in the picture
 
+    def test_look_around_the_last_place(self):
+        around = lambda *box: detect.around((0.5, *box), 1640, 1232, 640, 480)
+        self.assertEqual(around(0.5, 0.5, 0.52, 0.6), (516, 438, 640, 480))
+        self.assertEqual(around(0.0, 0.0, 0.02, 0.1), (0, 0, 640, 480))          # stays in the picture
+        self.assertEqual(around(0.98, 0.9, 1.0, 1.0), (1000, 752, 640, 480))
+        self.assertEqual(around(0.4, 0.2, 0.5, 0.8), (0, 0, 1640, 1232))         # too big for a piece
+        self.assertEqual(detect.around((0.5, 0.5, 0.5, 0.6, 0.6), 640, 480, 640, 480), (0, 0, 640, 480))
+
     def test_merge_keeps_one_box_per_object(self):
         ball, cut, other = (0.9, 0.4, 0.4, 0.5, 0.5), (0.5, 0.4, 0.4, 0.44, 0.5), (0.3, 0.8, 0.4, 0.9, 0.5)
         self.assertEqual(detect.merge([other, cut, ball]), [ball, other])
@@ -65,11 +73,16 @@ class Model(unittest.TestCase):
         light = np.clip(1.1 - np.hypot(x - cx + 7, y - cy + 8) / (1.7 * r), 0.2, 1)[..., None]
         room = np.where((d < r)[..., None], np.array([30, 110, 245]) * light, room)
         jpeg = cv2.imencode(".jpg", room.astype(np.uint8))[1].tobytes()
-        boxes = detect.Detector({**detect.DEFAULTS, "object": "sports ball", "threads": 1}).look(cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1))
+        model = detect.Detector({**detect.DEFAULTS, "object": "sports ball"})
+        picture = cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1)
+        boxes = model.look(picture)
         self.assertTrue(boxes)
         _, left, top, right, bottom = boxes[0]
         self.assertAlmostEqual((left + right) / 2 * 1640, cx, delta=6)
         self.assertAlmostEqual((top + bottom) / 2 * 1232, cy, delta=6)
+        again = model.look(picture, boxes[0])
+        self.assertAlmostEqual((again[0][1] + again[0][3]) / 2 * 1640, cx, delta=6)
+        self.assertAlmostEqual((again[0][2] + again[0][4]) / 2 * 1232, cy, delta=6)
         page = cv2.imdecode(np.frombuffer(detect.small(jpeg), np.uint8), 1)
         self.assertEqual(page.shape[:2], (361, 480))
         self.assertIsNone(detect.small(b"broken"))

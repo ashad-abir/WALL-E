@@ -111,7 +111,7 @@ pip3 install --user --break-system-packages ncnn
 
 After a restart of the launch file, the page has the button **Look for: bottle**. While it is on, WALL-E looks for a bottle, draws a box around it and says in which direction it is. A dashed box is a "maybe": something small or unclear that is worth a closer look. WALL-E does not drive to the object yet.
 
-Far objects are only a few pixels wide, so `detect.py` looks at the whole picture and also at full-size pieces across its middle. The real range has not been measured. This is what it noticed in one look at photos, with the distance calculated for a bottle of 25 cm:
+Far objects are only a few pixels wide, so `detect.py` looks at the whole picture and also at full-size pieces across its middle. Once it sees one, it mostly looks at that place only, which is quicker. It uses about one of the Pi's four processor cores while the button is on. Use a power supply that can feed the Pi under full load. The real range has not been measured. This is what it noticed in one look at photos, with the distance calculated for a bottle of 25 cm:
 
 | Bottle's height in the picture | Distance | At least "maybe" | "Found" score |
 | --- | --- | --- | --- |

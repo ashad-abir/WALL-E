@@ -81,7 +81,8 @@ def camera(drivers='/sys/bus/i2c/drivers'):
                 'FrameDurationLimits': [66666, 66666]}  # 15 pictures a second
     if find:  # the full picture, to see far. detect.py makes the small ones for the page
         width, height = map(int, mode.split(':'))
-        settings.update(width=width, height=height, jpeg_quality=85)
+        settings.update(width=width, height=height, jpeg_quality=85,
+                        FrameDurationLimits=[100000, 100000])  # 10 a second: big ones are a lot of work
     if found[0] == 'imx708':
         settings['AfMode'] = 2  # continuous autofocus; the others have a fixed lens
     print(f'Camera: {found[0]}')

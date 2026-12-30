@@ -2,7 +2,8 @@
 """Finds one kind of object in the camera picture, also far away. Started by wall_e.launch.py.
 
 It looks at the whole picture made smaller (near objects), and at full-size pieces across the middle
-(far objects, which are only a few pixels wide). It also makes the small pictures for the web page.
+(far objects, which are only a few pixels wide). Once it sees one, it mostly looks at that place only.
+It also makes the small pictures for the web page.
 
 python3 detect.py photo.jpg    try it on a photo: prints what it finds and how long it takes,
                                and saves photo.found.jpg
@@ -25,8 +26,11 @@ DEFAULTS = {
     "sure": 0.4,              # score from which it is one, when seen in two of three looks
     "middle": 0.5,            # height of the horizon in the picture: 0 is the top, 1 the bottom
     "fov": 62.2,              # degrees the camera sees from left to right
-    "threads": 2,             # pieces of the picture looked at side by side, each on one processor core
+    "threads": 1,             # processor cores to use. More is faster, but needs more power and leaves
+                              # less for the map: the Pi has 4, and the rest of WALL-E needs about 2
 }
+FOLLOW = 3  # looks at the object's place only, between two looks at everything
+LOOK_TIME = 1 / 3  # s for one look at least: faster ones only cost power
 PAGE_WIDTH, PAGE_QUALITY = 480, 50  # about 15 KB a picture, for slow Wi-Fi
 
 
@@ -77,6 +81,15 @@ def pieces(width, height, w, h, middle=0.5):
     return parts
 
 
+def around(box, width, height, w, h):
+    """The full-size piece around a box, or the whole picture when the object is too big for that."""
+    left, top, right, bottom = box[1] * width, box[2] * height, box[3] * width, box[4] * height
+    if width <= w or right - left > 0.6 * w or bottom - top > 0.6 * h:
+        return 0, 0, width, height
+    x = min(max((left + right - w) / 2, 0), width - w)
+    return round(x), round(min(max((top + bottom - h) / 2, 0), max(height - h, 0))), w, min(h, height)
+
+
 def merge(boxes):
     """Keeps the best box of each object. Boxes are (score, left, top, right, bottom)."""
     kept = []
@@ -108,10 +121,12 @@ class Detector:
         if self.net.load_param(f"{folder}/model.ncnn.param") or self.net.load_model(f"{folder}/model.ncnn.bin"):
             raise RuntimeError(f"could not load {folder}")
 
-    def look(self, picture):
-        """[(score, left, top, right, bottom)], best first; the places are parts of 1 of the picture."""
+    def look(self, picture, near=None):
+        """[(score, left, top, right, bottom)], best first; the places are parts of 1 of the picture.
+        With near, a box from the last look, it only looks around that."""
         height, width = picture.shape[:2]
-        parts = pieces(width, height, self.w, self.h, self.cfg["middle"])
+        parts = ([around(near, width, height, self.w, self.h)] if near else
+                 pieces(width, height, self.w, self.h, self.cfg["middle"]))
         scales = [min(self.w / w, self.h / h, 1) for _, _, w, h in parts]
         results = self.pool.map(self._run, [picture[y:y + h, x:x + w] for x, y, w, h in parts], scales)
         found = []
@@ -185,6 +200,7 @@ def main():
     from sensor_msgs.msg import CompressedImage
     from std_msgs.msg import String
 
+    cv2.setNumThreads(1)
     os.nice(10)  # the lidar, the map and the motors come first
     cfg = settings()
     detector, sight = Detector(cfg), Sight(cfg)
@@ -214,18 +230,21 @@ def main():
             camera[0] = None
 
     def look_loop():
-        looks, busy = 0, 0.0
+        looks, busy, near, followed = 0, 0.0, None, 0
         while rclpy.ok():
             with new:
                 if not new.wait_for(lambda: newest[0] is not None, 1):
-                    sight.last = []  # switched off, or the camera stopped
+                    sight.last, near = [], None  # switched off, or the camera stopped
                     continue
                 jpeg, newest[0] = newest[0], None
             start = time.monotonic()
             picture = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
             if picture is None:
                 continue
-            seen = sight.add(detector.look(picture))
+            boxes = detector.look(picture, near)
+            seen = sight.add(boxes)
+            followed = followed + 1 if near else 0
+            near = boxes[0] if boxes and followed < FOLLOW else None
             now = time.monotonic()
             seen["ms"] = round((now - start) * 1000)
             result.publish(String(data=json.dumps(seen)))
@@ -233,6 +252,7 @@ def main():
             if looks == 50:
                 print(f"{looks} looks, {busy / looks * 1000:.0f} ms each", flush=True)
                 looks, busy = 0, 0.0
+            time.sleep(max(0, start + LOOK_TIME - time.monotonic()))
 
     def look():
         try:
