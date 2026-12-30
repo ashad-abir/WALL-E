@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = {
@@ -24,7 +25,7 @@ DEFAULTS = {
     "sure": 0.4,              # score from which it is one, when seen in two of three looks
     "middle": 0.5,            # height of the horizon in the picture: 0 is the top, 1 the bottom
     "fov": 62.2,              # degrees the camera sees from left to right
-    "threads": 3,             # of the Pi's 4 processor cores
+    "threads": 2,             # pieces of the picture looked at side by side, each on one processor core
 }
 PAGE_WIDTH, PAGE_QUALITY = 480, 50  # about 15 KB a picture, for slow Wi-Fi
 
@@ -99,8 +100,10 @@ class Detector:
         self.h, self.w = info["imgsz"]
         self.row = 4 + next(i for i, name in info["names"].items() if name == cfg["object"])
         self.net = ncnn.Net()
-        self.net.opt.num_threads = int(cfg["threads"])
-        self.net.opt.openmp_blocktime = 0  # idle threads leave the processor to the map and the motors
+        # One core per piece. Cores that share a piece wait for each other all the time, which gets many
+        # times slower as soon as the map and the camera need some of them.
+        self.net.opt.num_threads = 1
+        self.pool = ThreadPoolExecutor(int(cfg["threads"]))
         folder = os.path.join(HERE, "models", cfg["model"])
         if self.net.load_param(f"{folder}/model.ncnn.param") or self.net.load_model(f"{folder}/model.ncnn.bin"):
             raise RuntimeError(f"could not load {folder}")
@@ -108,10 +111,12 @@ class Detector:
     def look(self, picture):
         """[(score, left, top, right, bottom)], best first; the places are parts of 1 of the picture."""
         height, width = picture.shape[:2]
+        parts = pieces(width, height, self.w, self.h, self.cfg["middle"])
+        scales = [min(self.w / w, self.h / h, 1) for _, _, w, h in parts]
+        results = self.pool.map(self._run, [picture[y:y + h, x:x + w] for x, y, w, h in parts], scales)
         found = []
-        for x, y, w, h in pieces(width, height, self.w, self.h, self.cfg["middle"]):
-            scale = min(self.w / w, self.h / h, 1)
-            for score, *box in self._run(picture[y:y + h, x:x + w], scale):
+        for (x, y, _, _), scale, boxes in zip(parts, scales, results):
+            for score, *box in boxes:
                 left, top, right, bottom = (v / scale for v in box)
                 found.append((score, max(x + left, 0) / width, max(y + top, 0) / height,
                               min(x + right, width) / width, min(y + bottom, height) / height))
